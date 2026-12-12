@@ -35,8 +35,10 @@ type ProxyChecker struct {
 	downloadURL      []string
 	downloadTimeout  int
 	downloadMinSize  int64
-	censorURL        []string // адреса прямой проверки с пробы, без прокси
-	censorMinSize    int64    // порог прямой проверки, байт
+	censorURL        []string      // адреса прямой проверки с пробы, без прокси
+	censorMinSize    int64         // порог прямой проверки, байт
+	pingURL          string        // пинг через хост как в INCY (checkByPing); пусто — без пинга
+	pingTimeout      time.Duration // сколько ждать ответа на пинг
 	checkMethod      string
 	checkConcurrency int          // max proxies checked in parallel per cycle; 0 = unlimited
 	directLeft       atomic.Int64 // сколько прямых проверок ещё осталось в этом проходе
@@ -84,6 +86,13 @@ func NewProxyChecker(proxies []*models.ProxyConfig, startPort int, ipCheckURL st
 		checkMethod:      checkMethod,
 		checkConcurrency: checkConcurrency,
 	}
+}
+
+// SetPing включает пинг через каждый хост (checkByPing) в методе download:
+// хост online, только если пинг ответил не позже timeout. Пустой url — без пинга.
+func (pc *ProxyChecker) SetPing(url string, timeout time.Duration) {
+	pc.pingURL = url
+	pc.pingTimeout = timeout
 }
 
 // GetCurrentIP — публичный IP пробы, узнанный в начале текущего прохода.
@@ -240,6 +249,15 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 				failed++
 			}
 		}
+		// Пинг после сайтов и в конце списка: задержка хоста ниже — по-прежнему TTFB первого сайта.
+		if pc.pingURL != "" {
+			c := checkByPingMajority(client, pc.pingURL, pc.pingTimeout)
+			c.Via = "xray"
+			checks = append(checks, c)
+			if !c.Success {
+				failed++
+			}
+		}
 		wg.Wait()
 		checks = append(checks, direct...)
 
@@ -251,8 +269,8 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 			}
 		}
 
-		// С этой пробы хост online, только если через xray скачались все адреса;
-		// какие не скачались — в checks. Это единственное место правила:
+		// С этой пробы хост online, только если через xray скачались все адреса
+		// и прошёл пинг (если включён); что не прошло — в checks. Это единственное место правила:
 		// дашборды и алерты берут online как есть.
 		// TODO: возможно, лучше перенести правило в БД ext-grafana (VIEW поверх
 		// xray_probe_checks): тогда для его смены не придётся обновлять каждую пробу.
@@ -406,6 +424,85 @@ func (pc *ProxyChecker) checkByDownload(client *http.Client, targetURL string, m
 	check.Total = time.Since(start)
 	check.Bytes = totalBytes
 	check.Success = totalBytes >= minSize
+	return check
+}
+
+// checkByPing — пинг через прокси, как «INCY Ping» в клиенте INCY: один GET без
+// перенаправлений, успех — ответ 200–399 не позже timeout. Сайты через хост могут
+// скачиваться, но если ответа приходится ждать дольше timeout, клиентом через хост
+// пользоваться нельзя. Тело не читаем: важно только, как быстро пришёл ответ.
+// Пинг за проход — до pingAttempts попыток подряд (каждая — новое соединение, keep-alive выключен),
+// успех — если прошли pingNeed. Одна попытка — лотерея: у хоста с хвостом задержек (обычно 1–2 с,
+// иногда дольше тайм-аута) тестеры из одной сети получали разный ответ. С 2 из 3 случайный
+// провал прохода редок, а хост, который не отвечает чаще, чем отвечает, проваливает почти всегда.
+const (
+	pingAttempts = 3
+	pingNeed     = 2
+)
+
+// checkByPingMajority — пинг 2 из 3: попытки идут, пока исход не ясен (2 удачных или 2 проваленных).
+// В отчёт — одна проверка: при успехе время удачной попытки, при провале — последней, с ошибкой
+// и счётом попыток.
+func checkByPingMajority(client *http.Client, targetURL string, timeout time.Duration) DownloadCheck {
+	var ok, failed int
+	var good, last DownloadCheck
+	for i := 0; i < pingAttempts && ok < pingNeed && failed <= pingAttempts-pingNeed; i++ {
+		last = checkByPing(client, targetURL, timeout)
+		if last.Success {
+			ok++
+			good = last
+		} else {
+			failed++
+		}
+	}
+	if ok >= pingNeed {
+		return good
+	}
+	last.Error = fmt.Sprintf("ping %d/%d ok: %s", ok, ok+failed, last.Error)
+	return last
+}
+
+func checkByPing(client *http.Client, targetURL string, timeout time.Duration) DownloadCheck {
+	check := DownloadCheck{URL: targetURL}
+
+	req, err := http.NewRequest("GET", targetURL, nil)
+	if err != nil {
+		check.Error = err.Error()
+		return check
+	}
+
+	var ttfb time.Duration
+	start := time.Now()
+	trace := &httptrace.ClientTrace{
+		GotFirstResponseByte: func() {
+			ttfb = time.Since(start)
+		},
+	}
+	req = req.WithContext(httptrace.WithClientTrace(context.Background(), trace))
+
+	pingClient := &http.Client{
+		Transport: client.Transport,
+		Timeout:   timeout,
+		// Как INCY: по перенаправлению не идём, ответ 3xx — уже ответ.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	resp, err := pingClient.Do(req)
+	check.TTFB = ttfb
+	check.Total = time.Since(start)
+	if err != nil {
+		check.Error = err.Error()
+		return check
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		check.Error = fmt.Sprintf("HTTP status: %d", resp.StatusCode)
+		return check
+	}
+	check.Success = true
 	return check
 }
 

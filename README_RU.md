@@ -42,78 +42,89 @@ Xray Checker - это инструмент для мониторинга дос�
 
 ## 🚀 Быстрый старт
 
-### Проба доступности подписки NPVPN через Docker
+### Точка проверки NPVPN через Docker
 
-Проба загружает узлы из подписки, проверяет их доступность из сети, где
-запущен контейнер, и отправляет результаты во внешний мониторинг NPVPN. Пример использует
-[форк NPVPN](https://github.com/npvpn/xray-checker) версии `v1.0.2`.
+Точка проверки загружает узлы из подписки, проверяет их из сети, где запущен контейнер,
+и раз в 2 минуты отправляет результаты во внешний мониторинг NPVPN (дашборд «Xray Node Checks»).
+Нужен образ [форка NPVPN](https://github.com/npvpn/xray-checker) `npvpn/xray-checker:v1.1.0`
+или новее: в нём значения по умолчанию — рабочие настройки точек NPVPN.
 
-Перед запуском задайте в оболочке следующие переменные.
+Задать нужно только четыре переменные:
 
-- `SUBSCRIPTION_BASE_URL` — базовый HTTPS-адрес подписки без завершающего `/`.
-- `SUBSCRIPTION_KEY` — ключ из адреса подписки между `/sub/` и `/v2ray-json`.
-- `REPORT_URL` — адрес приёма отчётов NPVPN:
-  `https://bot.rutest.npvpn.net:3001/xray-probe/npvpn/report`.
-- `REPORT_TOKEN` — значение `XRAY_PROBE_REPORT_TOKEN` из файла
-  `/home/monitoring/.env` на rutest (`bot.rutest.npvpn.net`). При наличии SSH-доступа
-  к серверу возьмите значение из этого файла и задайте его локально перед запуском пробы.
+- `SUBSCRIPTION_URL` — адрес подписки с окончанием `/v2ray-json`.
+- `REPORT_URL` — `https://bot.rutest.npvpn.net:3001/xray-probe/npvpn/report`.
+- `REPORT_TOKEN` — значение `XRAY_PROBE_REPORT_TOKEN` из `/home/monitoring/.env` на rutest.
+  Спросите у администратора мониторинга, в git его не кладите.
+- `PROBE_SLUG` — уникальное имя точки латиницей, например `krsk-rostelecom-home`.
+  По нему точка отличается от остальных; не меняйте его после запуска, иначе на дашборде
+  появится вторая точка.
 
-Укажите уникальный идентификатор пробы в `PROBE_SLUG` и регион в
-`PROBE_REGION`. Эти поля обязательны при отправке отчётов. `PROBE_NAME`
-задаёт отображаемое имя пробы, `PROBE_CITY` — город, `PROBE_OPERATOR` — оператора сети.
+Регион, город и оператора задавать не нужно: дашборд определяет их по публичному IP точки
+(«RU - Sverdlovsk / K-Telecom / AS48642 / 46.36.16.35»). Старые `PROBE_REGION` и `PROBE_CITY`
+необязательны, `PROBE_NAME` и `PROBE_OPERATOR` больше не используются.
 
 ```bash
+cat > probe.env <<'EOF'
+SUBSCRIPTION_URL=https://<адрес подписки>/sub/<ключ>/v2ray-json
+REPORT_URL=https://bot.rutest.npvpn.net:3001/xray-probe/npvpn/report
+REPORT_TOKEN=<токен>
+PROBE_SLUG=krsk-rostelecom-home
+EOF
+chmod 600 probe.env
+
 docker run -d \
   --name xray-probe \
   --restart unless-stopped \
-  -e "SUBSCRIPTION_URL=${SUBSCRIPTION_BASE_URL:?}/sub/${SUBSCRIPTION_KEY:?}/v2ray-json" \
-  -e SUBSCRIPTION_JSON_FORMAT=true \
-  -e PROXY_RESOLVE_DOMAINS=true \
-  -e PROXY_CHECK_INTERVAL=120 \
-  -e PROXY_CHECK_METHOD=download \
-  -e "PROXY_DOWNLOAD_URL=${PROXY_DOWNLOAD_URL:-https://speed.cloudflare.com/__down?bytes=100000}" \
-  -e PROXY_DOWNLOAD_MIN_SIZE=51200 \
-  -e PROXY_DOWNLOAD_TIMEOUT=60 \
-  -e "REPORT_URL=${REPORT_URL:?}" \
-  -e "REPORT_TOKEN=${REPORT_TOKEN:?}" \
-  -e PROBE_SLUG=krsk-rostelecom-home \
-  -e PROBE_NAME="Домашняя проба" \
-  -e PROBE_REGION="Красноярский край" \
-  -e PROBE_CITY=Красноярск \
-  -e PROBE_OPERATOR=Ростелеком \
-  -p 2112:2112 \
-  npvpn/xray-checker:v1.0.2
+  --env-file probe.env \
+  npvpn/xray-checker:v1.1.0
 ```
 
-Если источник Cloudflare недоступен из проверяемой сети, перед запуском
-той же команды задайте `PROXY_DOWNLOAD_URL=https://proof.ovh.net/files/1Mb.dat`
-в оболочке. Это стандартный источник для метода `download` в версии `v1.0.2`.
+`probe.env` содержит ключ подписки и токен — держите его только на машине точки.
 
-После запуска откройте веб-интерфейс на порту `2112` и проверьте журналы
-командой `docker logs xray-probe`. Успешная проверка методом `download`
-требует HTTP-ответа 2xx и загрузки как минимум 51 200 байт.
+**Как проверить, что точка заработала.** Через 2–3 минуты:
 
-### Переменные окружения пробы
+1. `docker logs xray-probe` — строки `Success` / `Failed` по каждому узлу, без
+   `Failed to send report`.
+2. На дашборде «Xray Node Checks», панель «Точки проверки», появилась строка с регионом,
+   оператором и IP вашей сети.
+3. Состояние точки — **«Работает»**: напрямую открылись MAX или Яндекс, а YouTube и Telegram —
+   нет. «Не работает» значит, что сеть точки YouTube или Telegram не режет: проверять через
+   неё VPN бессмысленно, хосты по ней не считаются. «Нет интернета» — не открылись ни MAX,
+   ни Яндекс.
 
-Значения по умолчанию приведены для `v1.0.2`. Пример запуска выше задаёт
-свои значения для интервала и метода проверки.
+**Что проверяет точка** (значения по умолчанию; менять их не нужно):
+
+- через каждый узел — скачивание Cloudflare, Telegram и YouTube (не меньше 35 000 байт
+  за 12 секунд) и пинг как в клиенте INCY (`GET https://www.gstatic.com/generate_204`,
+  ответ не позже 3 секунд; до 3 попыток за проход, засчитывается, если удачны 2).
+  Узел работает с этой точки, только если прошло всё;
+- напрямую, без VPN — MAX, Яндекс, Cloudflare, Telegram и YouTube: есть ли у точки интернет
+  и режет ли её сеть.
+
+### Переменные окружения точки
+
+Значения по умолчанию — для `v1.1.0`.
 
 | Переменная | Назначение | По умолчанию |
 | --- | --- | --- |
 | `SUBSCRIPTION_URL` | Источник списка узлов. Поддерживаются URL подписки, base64, `file://`, `folder://` и несколько источников через запятую. | Обязательна |
-| `SUBSCRIPTION_JSON_FORMAT` | Запрашивает у панели полные JSON-конфигурации узлов. | `false` |
+| `SUBSCRIPTION_JSON_FORMAT` | Запрашивает у панели полные JSON-конфигурации узлов. | `true` |
 | `SUBSCRIPTION_UPDATE` | Обновляет подписку перед каждым циклом проверки. | `true` |
 | `SUBSCRIPTION_UPDATE_INTERVAL` | Совместимость со старыми конфигурациями. Частоту обновления задаёт цикл проверки. | `300` |
-| `PROXY_CHECK_INTERVAL` | Интервал между циклами проверки узлов в секундах. | `300` |
-| `PROXY_CHECK_METHOD` | Метод проверки. `ip` сравнивает внешний IP с IP через узел, `status` проверяет HTTP-ответ, `download` скачивает файл. | `ip` |
-| `PROXY_IP_CHECK_URL` | URL сервиса, возвращающего IP в виде текста, для метода `ip`. | `https://api.ipify.org?format=text` |
+| `PROXY_CHECK_INTERVAL` | Интервал между циклами проверки узлов в секундах. | `120` |
+| `PROXY_CHECK_METHOD` | Метод проверки. `download` скачивает адреса через узел, `ip` сравнивает внешний IP с IP через узел, `status` проверяет HTTP-ответ. | `download` |
+| `PROXY_DOWNLOAD_URL` | Адреса через запятую, которые скачиваются через каждый узел при методе `download`. | Cloudflare, Telegram, YouTube |
+| `PROXY_DOWNLOAD_TIMEOUT` | Таймаут скачивания одного адреса в секундах. | `12` |
+| `PROXY_DOWNLOAD_MIN_SIZE` | Сколько байт должно скачаться через узел. | `35000` |
+| `PROXY_DOWNLOAD_URL_CENSOR` | Адреса через запятую, которые точка скачивает напрямую, без VPN: есть ли у неё интернет и что режет её сеть. | MAX, Яндекс, Cloudflare, Telegram, YouTube |
+| `PROXY_DOWNLOAD_CENSOR_MIN_SIZE` | Сколько байт должно скачаться напрямую. | `18000` |
+| `PROXY_PING_URL` | Пинг через каждый узел как в клиенте INCY: GET без перенаправлений, успех — ответ 200–399 не позже `PROXY_PING_TIMEOUT`. За проход до 3 попыток, пинг прошёл, если удачны 2: один случайный медленный ответ проход не валит. Пустое значение выключает пинг. | `https://www.gstatic.com/generate_204` |
+| `PROXY_PING_TIMEOUT` | Сколько секунд ждать ответа на одну попытку пинга. | `3` |
+| `PROXY_IP_CHECK_URL` | URL сервиса, возвращающего IP в виде текста: публичный IP точки и метод `ip`. | `https://api.ipify.org?format=text` |
 | `PROXY_STATUS_CHECK_URL` | URL для HTTP GET при методе `status`. Успешным считается ответ 2xx. | `http://cp.cloudflare.com/generate_204` |
-| `PROXY_DOWNLOAD_URL` | URL файла для метода `download`. | `https://proof.ovh.net/files/1Mb.dat` |
-| `PROXY_DOWNLOAD_TIMEOUT` | Таймаут загрузки при методе `download` в секундах. | `60` |
-| `PROXY_DOWNLOAD_MIN_SIZE` | Минимальный объём загрузки при методе `download` в байтах. | `51200` |
 | `PROXY_TIMEOUT` | Таймаут HTTP-запроса для методов `ip` и `status` в секундах. | `30` |
+| `PROXY_RESOLVE_DOMAINS` | Разрешает домены узлов в IP-адреса и создаёт отдельную конфигурацию для каждого IP. | `true` |
 | `SIMULATE_LATENCY` | Добавляет измеренную задержку в ответы `/config/{id}`. | `true` |
-| `PROXY_RESOLVE_DOMAINS` | Разрешает домены узлов в IP-адреса и создаёт отдельную конфигурацию для каждого IP. | `false` |
 | `XRAY_START_PORT` | Первый локальный порт SOCKS5. Следующим узлам назначаются порты по порядку. | `10000` |
 | `XRAY_LOG_LEVEL` | Уровень логов Xray Core. Допустимые значения — `debug`, `info`, `warning`, `error`, `none`. | `none` |
 | `METRICS_HOST` | Адрес прослушивания веб-интерфейса, API и метрик. | `0.0.0.0` |
@@ -129,6 +140,8 @@ docker run -d \
 | `WEB_CUSTOM_ASSETS_PATH` | Путь к пользовательским файлам веб-интерфейса. | Пусто |
 | `REPORT_URL` | URL приёма отчётов во внешнем мониторинге. Пустое значение отключает отправку. | Пусто |
 | `REPORT_TOKEN` | Bearer-токен для отправки отчётов. Обязателен при заданном `REPORT_URL`. | Пусто |
+| `PROBE_SLUG` | Уникальное имя точки. Обязательно при заданном `REPORT_URL`. | Пусто |
+| `PROBE_REGION`, `PROBE_CITY` | Необязательные подписи; дашборд берёт регион и оператора по публичному IP точки. | Пусто |
 | `LOG_LEVEL` | Уровень логов Xray Checker. Допустимые значения — `debug`, `info`, `warn`, `error`, `none`. | `info` |
 | `RUN_ONCE` | Завершает процесс после одного цикла проверки. | `false` |
 
@@ -138,28 +151,19 @@ docker run -d \
 docker run -d \
   -e SUBSCRIPTION_URL=https://your-subscription-url/sub \
   -p 2112:2112 \
-  youruser/xray-checker:latest
+  npvpn/xray-checker:v1.1.0
 ```
+
+Веб-интерфейс и метрики — на порту `2112`.
 
 ### Docker Compose
 
 ```yaml
 services:
-  xray-checker:
-    image: youruser/xray-checker:latest
+  xray-probe:
+    image: npvpn/xray-checker:v1.1.0
     restart: unless-stopped
-    environment:
-      - SUBSCRIPTION_URL=https://your-subscription-url/sub
-      - PROXY_CHECK_INTERVAL=300
-      - PROXY_CHECK_METHOD=download
-      - REPORT_URL=https://your-domain/vpn_bot/xray-probe/report
-      - REPORT_TOKEN=your-secret-token
-      - PROBE_SLUG=msk-beeline-ivan
-      - PROBE_NAME=Иван, Москва
-      - PROBE_REGION=Москва
-      - PROBE_OPERATOR=Beeline
-    ports:
-      - "2112:2112"
+    env_file: probe.env   # те же четыре переменные, что выше
 ```
 
 Подробная документация по установке и настройке доступна на [xray-checker.kutovoy.dev](https://xray-checker.kutovoy.dev/ru/intro/quick-start)

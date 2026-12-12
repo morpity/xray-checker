@@ -71,6 +71,21 @@ func TestPayloadMatchesIngestContract(t *testing.T) {
 		t.Errorf("probe slug=%v name=%v: ждали ekb-test в обоих (name = slug)", probe["slug"], probe["name"])
 	}
 
+	// Новая точка задаёт только PROBE_SLUG: region и city не шлём вовсе, а не пустыми —
+	// пустую строку старый ingest отклонил бы (422), а дашборд берёт регион по IP.
+	config.CLIConfig.Report.Region = ""
+	config.CLIConfig.Report.City = ""
+	bare, err := buildPayload(pc, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(bare)
+	var gotBare map[string]any
+	json.Unmarshal(raw, &gotBare)
+	if k := keys(gotBare["probe"].(map[string]any)); k != "name,slug" {
+		t.Errorf("probe без PROBE_REGION/PROBE_CITY: %s, ждали name,slug", k)
+	}
+
 	proxies := got["proxies"].([]any)
 	if len(proxies) != 1 {
 		t.Fatalf("proxies: %d", len(proxies))

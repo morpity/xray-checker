@@ -27,25 +27,27 @@ type CLI struct {
 		URLs           []string `name:"subscription-url" help:"URL(s) of the subscription (can be specified multiple times)" required:"true" env:"SUBSCRIPTION_URL"`
 		Update         bool     `name:"subscription-update" help:"Refresh the subscription at the start of each proxy check" default:"true" env:"SUBSCRIPTION_UPDATE"`
 		UpdateInterval int      `name:"subscription-update-interval" help:"Kept for compatibility. Refresh follows the proxy check interval" default:"300" env:"SUBSCRIPTION_UPDATE_INTERVAL"`
-		JSONFormat     bool     `name:"subscription-json-format" help:"Request full JSON configs from the panel (sends app-like headers so grouped/balancer nodes are returned individually instead of collapsed share links)" default:"false" env:"SUBSCRIPTION_JSON_FORMAT"`
+		JSONFormat     bool     `name:"subscription-json-format" help:"Request full JSON configs from the panel (sends app-like headers so grouped/balancer nodes are returned individually instead of collapsed share links)" default:"true" env:"SUBSCRIPTION_JSON_FORMAT"`
 		UserAgent      string   `name:"subscription-user-agent" help:"Custom User-Agent for subscription requests (overrides the default and the --subscription-json-format preset)" default:"" env:"SUBSCRIPTION_USER_AGENT"`
 		Headers        []string `name:"subscription-header" help:"Extra HTTP header for subscription requests in 'Key: Value' form (repeatable; env: comma-separated)" env:"SUBSCRIPTION_HEADERS"`
 	} `embed:"" prefix:""`
 
 	Proxy struct {
-		CheckInterval         int      `name:"proxy-check-interval" help:"Interval for proxy checks in seconds" default:"300" env:"PROXY_CHECK_INTERVAL"`
+		CheckInterval         int      `name:"proxy-check-interval" help:"Interval for proxy checks in seconds" default:"120" env:"PROXY_CHECK_INTERVAL"`
 		CheckConcurrency      int      `name:"proxy-check-concurrency" help:"Max proxies checked in parallel per cycle (0 = unlimited)" default:"0" env:"PROXY_CHECK_CONCURRENCY"`
-		CheckMethod           string   `name:"proxy-check-method" help:"Method for checking proxy, ip, status or download" default:"ip" env:"PROXY_CHECK_METHOD"`
+		CheckMethod           string   `name:"proxy-check-method" help:"Method for checking proxy, ip, status or download" default:"download" env:"PROXY_CHECK_METHOD"`
 		IpCheckUrl            string   `name:"proxy-ip-check-url" help:"Service URL for IP checking" default:"https://api.ipify.org?format=text" env:"PROXY_IP_CHECK_URL"`
 		StatusCheckUrl        string   `name:"proxy-status-check-url" help:"Response status generator, used by check-method=status" default:"http://cp.cloudflare.com/generate_204" env:"PROXY_STATUS_CHECK_URL"`
-		DownloadUrlTarget     []string `name:"proxy-download-url" help:"URL for file download checking, used by check-method=download" default:"https://proof.ovh.net/files/1Mb.dat" env:"PROXY_DOWNLOAD_URL"`
-		DownloadTimeout       int      `name:"proxy-download-timeout" help:"Timeout for download checking in seconds" default:"60" env:"PROXY_DOWNLOAD_TIMEOUT"`
-		DownloadMinSize       int64    `name:"proxy-download-min-size" help:"Minimum bytes to download for successful check" default:"51200" env:"PROXY_DOWNLOAD_MIN_SIZE"`
-		DownloadUrlCensor     []string `name:"proxy-download-url-censor" help:"URLs checked directly from the probe (no proxy), comma-separated: is the probe itself online" default:"https://max.ru/" env:"PROXY_DOWNLOAD_URL_CENSOR"`
+		DownloadUrlTarget     []string `name:"proxy-download-url" help:"URL for file download checking, used by check-method=download" default:"https://speed.cloudflare.com/__down?bytes=100000,https://telegram.org/dl/desktop/linux,https://www.youtube.com/" env:"PROXY_DOWNLOAD_URL"`
+		DownloadTimeout       int      `name:"proxy-download-timeout" help:"Timeout for download checking in seconds" default:"12" env:"PROXY_DOWNLOAD_TIMEOUT"`
+		DownloadMinSize       int64    `name:"proxy-download-min-size" help:"Minimum bytes to download for successful check" default:"35000" env:"PROXY_DOWNLOAD_MIN_SIZE"`
+		DownloadUrlCensor     []string `name:"proxy-download-url-censor" help:"URLs checked directly from the probe (no proxy), comma-separated: is the probe itself online" default:"https://max.ru/,https://ya.ru/,https://speed.cloudflare.com/__down?bytes=100000,https://telegram.org/dl/desktop/linux,https://www.youtube.com/" env:"PROXY_DOWNLOAD_URL_CENSOR"`
 		DownloadCensorMinSize int64    `name:"proxy-download-censor-min-size" help:"Minimum bytes for a successful direct check" default:"18000" env:"PROXY_DOWNLOAD_CENSOR_MIN_SIZE"`
+		PingUrl               string   `name:"proxy-ping-url" help:"Ping through each proxy like the INCY client: GET without redirects, HTTP 200-399 within proxy-ping-timeout; up to 3 attempts per check, passes if 2 succeed, otherwise the proxy fails; used by check-method=download, empty disables" default:"https://www.gstatic.com/generate_204" env:"PROXY_PING_URL"`
+		PingTimeout           int      `name:"proxy-ping-timeout" help:"Timeout for one ping attempt in seconds (INCY default is 3)" default:"3" env:"PROXY_PING_TIMEOUT"`
 		Timeout               int      `name:"proxy-timeout" help:"Timeout for IP checking in seconds" default:"30" env:"PROXY_TIMEOUT"`
 		SimulateLatency       bool     `name:"simulate-latency" help:"Whether to add latency to the response" default:"true" env:"SIMULATE_LATENCY"`
-		ResolveDomains        bool     `name:"proxy-resolve-domains" help:"Resolve proxy server domains into IPs and expand configs" env:"PROXY_RESOLVE_DOMAINS"`
+		ResolveDomains        bool     `name:"proxy-resolve-domains" help:"Resolve proxy server domains into IPs and expand configs" default:"true" env:"PROXY_RESOLVE_DOMAINS"`
 	} `embed:"" prefix:""`
 
 	Xray struct {
@@ -76,8 +78,8 @@ type CLI struct {
 		URL    string `name:"report-url" help:"URL to POST probe check results (telegram_bot API)" default:"" env:"REPORT_URL"`
 		Token  string `name:"report-token" help:"Bearer token for report API" default:"" env:"REPORT_TOKEN"`
 		Slug   string `name:"probe-slug" help:"Unique probe identifier" default:"" env:"PROBE_SLUG"`
-		Region string `name:"probe-region" help:"Probe region label" default:"" env:"PROBE_REGION"`
-		City   string `name:"probe-city" help:"Probe city label" default:"" env:"PROBE_CITY"`
+		Region string `name:"probe-region" help:"Probe region label, optional: the dashboard takes region and operator from the probe public IP" default:"" env:"PROBE_REGION"`
+		City   string `name:"probe-city" help:"Probe city label, optional" default:"" env:"PROBE_CITY"`
 	} `embed:"" prefix:""`
 
 	Version  VersionFlag `name:"version" help:"Print version information and quit"`
@@ -92,9 +94,6 @@ func (c *CLI) Validate() error {
 	if strings.TrimSpace(c.Report.URL) != "" {
 		if strings.TrimSpace(c.Report.Slug) == "" {
 			return fmt.Errorf("PROBE_SLUG is required when REPORT_URL is set")
-		}
-		if strings.TrimSpace(c.Report.Region) == "" {
-			return fmt.Errorf("PROBE_REGION is required when REPORT_URL is set")
 		}
 		if strings.TrimSpace(c.Report.Token) == "" {
 			return fmt.Errorf("REPORT_TOKEN is required when REPORT_URL is set")

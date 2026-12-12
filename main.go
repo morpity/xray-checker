@@ -96,6 +96,10 @@ func main() {
 		config.CLIConfig.Proxy.CheckMethod,
 		config.CLIConfig.Proxy.CheckConcurrency,
 	)
+	proxyChecker.SetPing(
+		config.CLIConfig.Proxy.PingUrl,
+		time.Second*time.Duration(config.CLIConfig.Proxy.PingTimeout),
+	)
 
 	// The collector renders metrics from the checker's current proxy snapshot on
 	// each scrape, so custom metricsLabels (#124) can change across subscription

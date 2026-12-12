@@ -18,7 +18,7 @@ import (
 type probeMeta struct {
 	Slug   string  `json:"slug"`
 	Name   string  `json:"name"`
-	Region string  `json:"region"`
+	Region string  `json:"region,omitempty"` // необязателен: регион и оператора дашборд берёт по публичному IP точки
 	City   *string `json:"city,omitempty"`
 }
 
@@ -180,10 +180,6 @@ func SendReport(proxyChecker *checker.ProxyChecker, version string) error {
 	payload, err := buildPayload(proxyChecker, version)
 	if err != nil {
 		return err
-	}
-
-	if payload.Probe.Region == "" {
-		return fmt.Errorf("PROBE_REGION is required when REPORT_URL is set")
 	}
 
 	body, err := json.Marshal(payload)

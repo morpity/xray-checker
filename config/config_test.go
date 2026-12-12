@@ -25,7 +25,7 @@ func parseEnv(t *testing.T, env map[string]string) CLI {
 }
 
 // Ловит: список адресов из env читается одной строкой "a,b" — тогда скачивание идёт
-// по несуществующему адресу и каждый хост «недоступен»; и смену адреса прямой проверки по умолчанию.
+// по несуществующему адресу и каждый хост «недоступен».
 func TestDownloadURLsFromEnv(t *testing.T) {
 	cli := parseEnv(t, map[string]string{
 		"SUBSCRIPTION_URL":   "https://example.invalid/sub",
@@ -34,13 +34,6 @@ func TestDownloadURLsFromEnv(t *testing.T) {
 	if want := []string{"https://a.example/", "https://b.example/"}; !reflect.DeepEqual(cli.Proxy.DownloadUrlTarget, want) {
 		t.Errorf("PROXY_DOWNLOAD_URL → %q, ждали %q", cli.Proxy.DownloadUrlTarget, want)
 	}
-	if want := []string{"https://max.ru/"}; !reflect.DeepEqual(cli.Proxy.DownloadUrlCensor, want) {
-		t.Errorf("прямая проверка по умолчанию %q, ждали %q", cli.Proxy.DownloadUrlCensor, want)
-	}
-	if cli.Proxy.DownloadCensorMinSize != 18000 || cli.Proxy.DownloadMinSize != 51200 {
-		t.Errorf("пороги по умолчанию: direct %d (ждали 18000), xray %d (ждали 51200)",
-			cli.Proxy.DownloadCensorMinSize, cli.Proxy.DownloadMinSize)
-	}
 
 	cli = parseEnv(t, map[string]string{
 		"SUBSCRIPTION_URL":          "https://example.invalid/sub",
@@ -48,5 +41,61 @@ func TestDownloadURLsFromEnv(t *testing.T) {
 	})
 	if len(cli.Proxy.DownloadUrlCensor) != 2 {
 		t.Errorf("PROXY_DOWNLOAD_URL_CENSOR → %q, ждали 2 адреса", cli.Proxy.DownloadUrlCensor)
+	}
+}
+
+// Ловит: пинг по умолчанию не как в INCY (адрес, 3 с); пустой PROXY_PING_URL
+// подменяется адресом по умолчанию — тогда пинг на точке не выключить.
+func TestPingFromEnv(t *testing.T) {
+	cli := parseEnv(t, map[string]string{"SUBSCRIPTION_URL": "https://example.invalid/sub"})
+	if cli.Proxy.PingUrl != "https://www.gstatic.com/generate_204" || cli.Proxy.PingTimeout != 3 {
+		t.Errorf("по умолчанию пинг %q, %d с; ждали gstatic generate_204, 3 с", cli.Proxy.PingUrl, cli.Proxy.PingTimeout)
+	}
+
+	cli = parseEnv(t, map[string]string{
+		"SUBSCRIPTION_URL":   "https://example.invalid/sub",
+		"PROXY_PING_URL":     "",
+		"PROXY_PING_TIMEOUT": "5",
+	})
+	if cli.Proxy.PingUrl != "" || cli.Proxy.PingTimeout != 5 {
+		t.Errorf("PROXY_PING_URL=\"\", PROXY_PING_TIMEOUT=5 → %q, %d; ждали пусто (пинг выключен), 5", cli.Proxy.PingUrl, cli.Proxy.PingTimeout)
+	}
+}
+
+// Ловит: значения по умолчанию разошлись с рабочими настройками точек NPVPN. Новая точка
+// задаёт только подписку, REPORT_URL/TOKEN и PROBE_SLUG — всё остальное должно работать
+// как на действующих точках, иначе на дашборде она «Нет проверки напрямую» и её хосты не в счёт.
+func TestDefaultsAreWorkingProbeSettings(t *testing.T) {
+	cli := parseEnv(t, map[string]string{"SUBSCRIPTION_URL": "https://example.invalid/sub"})
+	p := cli.Proxy
+	cf, tg, yt := "https://speed.cloudflare.com/__down?bytes=100000", "https://telegram.org/dl/desktop/linux", "https://www.youtube.com/"
+	if want := []string{cf, tg, yt}; !reflect.DeepEqual(p.DownloadUrlTarget, want) {
+		t.Errorf("через хост по умолчанию %q, ждали %q", p.DownloadUrlTarget, want)
+	}
+	if want := []string{"https://max.ru/", "https://ya.ru/", cf, tg, yt}; !reflect.DeepEqual(p.DownloadUrlCensor, want) {
+		t.Errorf("напрямую по умолчанию %q, ждали %q", p.DownloadUrlCensor, want)
+	}
+	if p.CheckMethod != "download" || p.CheckInterval != 120 || p.DownloadTimeout != 12 ||
+		p.DownloadMinSize != 35000 || p.DownloadCensorMinSize != 18000 || !p.ResolveDomains || !cli.Subscription.JSONFormat {
+		t.Errorf("по умолчанию: method=%s interval=%d timeout=%d min=%d censorMin=%d resolve=%v json=%v",
+			p.CheckMethod, p.CheckInterval, p.DownloadTimeout, p.DownloadMinSize, p.DownloadCensorMinSize, p.ResolveDomains, cli.Subscription.JSONFormat)
+	}
+}
+
+// Ловит: возврат обязательного PROBE_REGION — без него новая точка не запустится,
+// хотя регион и оператора дашборд берёт по публичному IP точки.
+func TestReportWithoutRegion(t *testing.T) {
+	cli := parseEnv(t, map[string]string{
+		"SUBSCRIPTION_URL": "https://example.invalid/sub",
+		"REPORT_URL":       "https://example.invalid/xray-probe/npvpn/report",
+		"REPORT_TOKEN":     "t",
+		"PROBE_SLUG":       "new-probe",
+	})
+	if err := cli.Validate(); err != nil {
+		t.Errorf("без PROBE_REGION: %v", err)
+	}
+	cli.Report.Slug = ""
+	if err := cli.Validate(); err == nil {
+		t.Error("без PROBE_SLUG ждали ошибку: slug — ключ точки")
 	}
 }
