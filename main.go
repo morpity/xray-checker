@@ -100,6 +100,7 @@ func main() {
 		config.CLIConfig.Proxy.PingUrl,
 		time.Second*time.Duration(config.CLIConfig.Proxy.PingTimeout),
 	)
+	proxyChecker.SetTelegramDC(config.CLIConfig.Proxy.TelegramDcUrl)
 
 	// The collector renders metrics from the checker's current proxy snapshot on
 	// each scrape, so custom metricsLabels (#124) can change across subscription

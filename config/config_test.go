@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/alecthomas/kong"
@@ -44,21 +45,34 @@ func TestDownloadURLsFromEnv(t *testing.T) {
 	}
 }
 
-// Ловит: пинг по умолчанию не как в INCY (адрес, 3 с); пустой PROXY_PING_URL
+// Ловит: пинг по умолчанию не тот (адрес, 8 с); пустой PROXY_PING_URL
 // подменяется адресом по умолчанию — тогда пинг на точке не выключить.
 func TestPingFromEnv(t *testing.T) {
 	cli := parseEnv(t, map[string]string{"SUBSCRIPTION_URL": "https://example.invalid/sub"})
-	if cli.Proxy.PingUrl != "https://www.gstatic.com/generate_204" || cli.Proxy.PingTimeout != 3 {
-		t.Errorf("по умолчанию пинг %q, %d с; ждали gstatic generate_204, 3 с", cli.Proxy.PingUrl, cli.Proxy.PingTimeout)
+	// Пинг — только generate_204, как в INCY; Telegram — отдельной проверкой дата-центра (DC2)
+	if want := []string{"https://www.gstatic.com/generate_204"}; !reflect.DeepEqual(cli.Proxy.PingUrl, want) || cli.Proxy.PingTimeout != 8 {
+		t.Errorf("по умолчанию пинг %q, %d с; ждали %q, 8 с", cli.Proxy.PingUrl, cli.Proxy.PingTimeout, want)
+	}
+	if want := "http://149.154.167.51/api#telegram-dc2"; cli.Proxy.TelegramDcUrl != want {
+		t.Errorf("по умолчанию Telegram %q, ждали %q (DC2; telegram в URL — по нему дашборд узнаёт колонку)", cli.Proxy.TelegramDcUrl, want)
 	}
 
 	cli = parseEnv(t, map[string]string{
 		"SUBSCRIPTION_URL":   "https://example.invalid/sub",
 		"PROXY_PING_URL":     "",
-		"PROXY_PING_TIMEOUT": "5",
+		"PROXY_PING_TIMEOUT": "7",
 	})
-	if cli.Proxy.PingUrl != "" || cli.Proxy.PingTimeout != 5 {
-		t.Errorf("PROXY_PING_URL=\"\", PROXY_PING_TIMEOUT=5 → %q, %d; ждали пусто (пинг выключен), 5", cli.Proxy.PingUrl, cli.Proxy.PingTimeout)
+	if strings.Join(cli.Proxy.PingUrl, "") != "" || cli.Proxy.PingTimeout != 7 {
+		t.Errorf("PROXY_PING_URL=\"\", PROXY_PING_TIMEOUT=7 → %q, %d; ждали пусто (пинг выключен), 7", cli.Proxy.PingUrl, cli.Proxy.PingTimeout)
+	}
+
+	// Несколько адресов через запятую — каждый пингуется отдельно.
+	cli = parseEnv(t, map[string]string{
+		"SUBSCRIPTION_URL": "https://example.invalid/sub",
+		"PROXY_PING_URL":   "https://www.gstatic.com/generate_204,https://example.invalid/ping",
+	})
+	if len(cli.Proxy.PingUrl) != 2 || cli.Proxy.PingUrl[1] != "https://example.invalid/ping" {
+		t.Errorf("PROXY_PING_URL из двух адресов → %q, ждали 2 адреса", cli.Proxy.PingUrl)
 	}
 }
 
@@ -69,7 +83,7 @@ func TestDefaultsAreWorkingProbeSettings(t *testing.T) {
 	cli := parseEnv(t, map[string]string{"SUBSCRIPTION_URL": "https://example.invalid/sub"})
 	p := cli.Proxy
 	cf, tg, yt := "https://speed.cloudflare.com/__down?bytes=100000", "https://telegram.org/dl/desktop/linux", "https://www.youtube.com/"
-	if want := []string{cf, tg, yt}; !reflect.DeepEqual(p.DownloadUrlTarget, want) {
+	if want := []string{cf, yt}; !reflect.DeepEqual(p.DownloadUrlTarget, want) {
 		t.Errorf("через хост по умолчанию %q, ждали %q", p.DownloadUrlTarget, want)
 	}
 	if want := []string{"https://max.ru/", "https://ya.ru/", cf, tg, yt}; !reflect.DeepEqual(p.DownloadUrlCensor, want) {

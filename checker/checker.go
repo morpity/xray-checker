@@ -1,7 +1,10 @@
 package checker
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,8 +40,9 @@ type ProxyChecker struct {
 	downloadMinSize  int64
 	censorURL        []string      // адреса прямой проверки с пробы, без прокси
 	censorMinSize    int64         // порог прямой проверки, байт
-	pingURL          string        // пинг через хост как в INCY (checkByPing); пусто — без пинга
+	pingURL          []string      // пинг через хост как в INCY (checkByPing), каждый адрес отдельно; пусто — без пинга
 	pingTimeout      time.Duration // сколько ждать ответа на пинг
+	telegramDC       string        // дата-центр Telegram (checkByTelegramDC); пусто — без проверки
 	checkMethod      string
 	checkConcurrency int          // max proxies checked in parallel per cycle; 0 = unlimited
 	directLeft       atomic.Int64 // сколько прямых проверок ещё осталось в этом проходе
@@ -90,9 +94,20 @@ func NewProxyChecker(proxies []*models.ProxyConfig, startPort int, ipCheckURL st
 
 // SetPing включает пинг через каждый хост (checkByPing) в методе download:
 // хост online, только если пинг ответил не позже timeout. Пустой url — без пинга.
-func (pc *ProxyChecker) SetPing(url string, timeout time.Duration) {
-	pc.pingURL = url
+func (pc *ProxyChecker) SetPing(urls []string, timeout time.Duration) {
+	pc.pingURL = nil
+	for _, u := range urls {
+		if u = strings.TrimSpace(u); u != "" { // PROXY_PING_URL="" — пинг выключен
+			pc.pingURL = append(pc.pingURL, u)
+		}
+	}
 	pc.pingTimeout = timeout
+}
+
+// SetTelegramDC включает проверку Telegram как в приложении (checkByTelegramDC): тайм-аут
+// и 2 из 3 попыток — как у пинга. Пустой url — без проверки.
+func (pc *ProxyChecker) SetTelegramDC(url string) {
+	pc.telegramDC = strings.TrimSpace(url)
 }
 
 // GetCurrentIP — публичный IP пробы, узнанный в начале текущего прохода.
@@ -250,8 +265,17 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 			}
 		}
 		// Пинг после сайтов и в конце списка: задержка хоста ниже — по-прежнему TTFB первого сайта.
-		if pc.pingURL != "" {
-			c := checkByPingMajority(client, pc.pingURL, pc.pingTimeout)
+		// Каждый адрес пинга — отдельная проверка.
+		for _, u := range pc.pingURL {
+			c := checkByPingMajority(client, u, pc.pingTimeout)
+			c.Via = "xray"
+			checks = append(checks, c)
+			if !c.Success {
+				failed++
+			}
+		}
+		if pc.telegramDC != "" {
+			c := majority(func() DownloadCheck { return checkByTelegramDC(client, pc.telegramDC, pc.pingTimeout) })
 			c.Via = "xray"
 			checks = append(checks, c)
 			if !c.Success {
@@ -444,10 +468,15 @@ const (
 // В отчёт — одна проверка: при успехе время удачной попытки, при провале — последней, с ошибкой
 // и счётом попыток.
 func checkByPingMajority(client *http.Client, targetURL string, timeout time.Duration) DownloadCheck {
+	return majority(func() DownloadCheck { return checkByPing(client, targetURL, timeout) })
+}
+
+// majority — 2 из 3 для любой короткой проверки (пинг, дата-центр Telegram).
+func majority(once func() DownloadCheck) DownloadCheck {
 	var ok, failed int
 	var good, last DownloadCheck
 	for i := 0; i < pingAttempts && ok < pingNeed && failed <= pingAttempts-pingNeed; i++ {
-		last = checkByPing(client, targetURL, timeout)
+		last = once()
 		if last.Success {
 			ok++
 			good = last
@@ -458,7 +487,7 @@ func checkByPingMajority(client *http.Client, targetURL string, timeout time.Dur
 	if ok >= pingNeed {
 		return good
 	}
-	last.Error = fmt.Sprintf("ping %d/%d ok: %s", ok, ok+failed, last.Error)
+	last.Error = fmt.Sprintf("attempts %d/%d ok: %s", ok, ok+failed, last.Error)
 	return last
 }
 
@@ -503,6 +532,56 @@ func checkByPing(client *http.Client, targetURL string, timeout time.Duration) D
 		return check
 	}
 	check.Success = true
+	return check
+}
+
+// checkByTelegramDC — Telegram так, как его открывает приложение: первое сообщение входа MTProto
+// (req_pq_multi) на дата-центр, успех — ответ resPQ с нашим nonce (так ответит только сервер
+// Telegram). Сайт telegram.org и api.telegram.org (сервер ботов) приложение не использует:
+// 12-12 через [LTE] #1 они отвечали дольше 3 с, а Telegram у пользователя работал.
+// Транспорт — HTTP: POST /api. Часть URL после # — метка для отчёта (дашборд узнаёт Telegram
+// по слову telegram), на сервер не уходит.
+func checkByTelegramDC(client *http.Client, targetURL string, timeout time.Duration) DownloadCheck {
+	check := DownloadCheck{URL: targetURL}
+
+	nonce := make([]byte, 16)
+	rand.Read(nonce)
+	// auth_key_id = 0 (8 байт) | message_id = unixtime<<32 (8) | длина сообщения = 20 (4) |
+	// req_pq_multi (4) | nonce (16)
+	body := make([]byte, 40)
+	binary.LittleEndian.PutUint64(body[8:], uint64(time.Now().Unix())<<32)
+	binary.LittleEndian.PutUint32(body[16:], 20)
+	binary.LittleEndian.PutUint32(body[20:], 0xbe7e8ef1)
+	copy(body[24:], nonce)
+
+	req, err := http.NewRequest("POST", targetURL, bytes.NewReader(body))
+	if err != nil {
+		check.Error = err.Error()
+		return check
+	}
+	start := time.Now()
+	resp, err := (&http.Client{Transport: client.Transport, Timeout: timeout}).Do(req)
+	check.TTFB = time.Since(start)
+	if err != nil {
+		check.Total = check.TTFB
+		check.Error = err.Error()
+		return check
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	check.Total = time.Since(start)
+	check.Bytes = int64(len(data))
+
+	switch {
+	case err != nil:
+		check.Error = err.Error()
+	case resp.StatusCode != http.StatusOK:
+		check.Error = fmt.Sprintf("HTTP status: %d", resp.StatusCode)
+	case len(data) < 40 || binary.LittleEndian.Uint32(data[20:]) != 0x05162463 || !bytes.Equal(data[24:40], nonce):
+		check.Error = fmt.Sprintf("no resPQ with our nonce (%d bytes)", len(data))
+	default:
+		check.Success = true
+	}
 	return check
 }
 
