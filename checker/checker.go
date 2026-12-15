@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -58,6 +59,7 @@ type proxyResult struct {
 	latency   time.Duration
 	lastCheck time.Time
 	checks    []DownloadCheck // по одной на каждый адрес скачивания; nil для методов ip/status
+	exitIP    string          // IP выхода в интернет через хост (у каскада — выходная нода); пусто — не узнали
 }
 
 // DownloadCheck — результат скачивания одного адреса: через прокси (xray)
@@ -187,17 +189,18 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 
 	metricKey := proxyMetricKey(proxy)
 
-	storeResult := func(status bool, latency time.Duration, checks []DownloadCheck) {
+	storeResult := func(status bool, latency time.Duration, checks []DownloadCheck, exitIP string) {
 		pc.results.Store(metricKey, proxyResult{
 			status:    status,
 			latency:   latency,
 			lastCheck: time.Now(),
 			checks:    checks,
+			exitIP:    exitIP,
 		})
 	}
 
 	setFailed := func() {
-		storeResult(false, 0, nil)
+		storeResult(false, 0, nil, "")
 	}
 
 	proxyURL := fmt.Sprintf("socks5://127.0.0.1:%d", pc.startPort+proxy.Index)
@@ -282,6 +285,16 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 				failed++
 			}
 		}
+		// IP выхода в интернет через хост (у каскада — выходная нода). Не узнали (хост лежит,
+		// вместо IP пришло что-то другое) — последний известный, чтобы у лежащего хоста он был.
+		exitIP, _, err := pc.exitIP(client)
+		exitIP = strings.TrimSpace(exitIP)
+		if err != nil || net.ParseIP(exitIP) == nil {
+			exitIP = ""
+			if prev, ok := pc.results.Load(metricKey); ok {
+				exitIP = prev.(proxyResult).exitIP
+			}
+		}
 		wg.Wait()
 		checks = append(checks, direct...)
 
@@ -299,7 +312,7 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 		// TODO: возможно, лучше перенести правило в БД ext-grafana (VIEW поверх
 		// xray_probe_checks): тогда для его смены не придётся обновлять каждую пробу.
 		// Задержка — как раньше: TTFB первого адреса.
-		storeResult(failed == 0, checks[0].TTFB, checks)
+		storeResult(failed == 0, checks[0].TTFB, checks, exitIP)
 		return
 	} else {
 		logger.Error("Invalid check method: %s", pc.checkMethod)
@@ -318,14 +331,26 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 		setFailed()
 	} else {
 		logger.Result("%s | Success | %s | Latency: %s", proxy.Name, logMessage, latency)
-		storeResult(true, latency, nil)
+		storeResult(true, latency, nil, "")
 	}
 }
 
 func (pc *ProxyChecker) checkByIP(client *http.Client) (bool, string, time.Duration, error) {
+	proxyIP, ttfb, err := pc.exitIP(client)
+	if err != nil {
+		return false, "", ttfb, err
+	}
+
+	logMessage := fmt.Sprintf("Source IP: %s | Proxy IP: %s", pc.currentIP, proxyIP)
+	return proxyIP != pc.currentIP, logMessage, ttfb, nil
+}
+
+// exitIP — IP, с которого трафик через хост выходит в интернет (у каскада — выходная нода):
+// спрашивает PROXY_IP_CHECK_URL через туннель. Возвращает тело ответа как есть и время до первого байта.
+func (pc *ProxyChecker) exitIP(client *http.Client) (string, time.Duration, error) {
 	req, err := http.NewRequest("GET", pc.ipCheck, nil)
 	if err != nil {
-		return false, "", 0, err
+		return "", 0, err
 	}
 
 	var ttfb time.Duration
@@ -339,18 +364,16 @@ func (pc *ProxyChecker) checkByIP(client *http.Client) (bool, string, time.Durat
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, "", 0, err
+		return "", 0, err
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return false, "", ttfb, err
+		return "", ttfb, err
 	}
 
-	proxyIP := string(body)
-	logMessage := fmt.Sprintf("Source IP: %s | Proxy IP: %s", pc.currentIP, proxyIP)
-	return proxyIP != pc.currentIP, logMessage, ttfb, nil
+	return string(body), ttfb, nil
 }
 
 func (pc *ProxyChecker) checkByGen(client *http.Client) (bool, string, time.Duration, error) {
@@ -773,6 +796,34 @@ func (pc *ProxyChecker) GetDownloadChecksByStableID(stableID string) []DownloadC
 		return nil
 	}
 	return v.(proxyResult).checks
+}
+
+// GetExitIPByStableID — IP выхода в интернет через хост из последнего результата
+// (у каскада — выходная нода); пусто — не узнали или метод не download.
+func (pc *ProxyChecker) GetExitIPByStableID(stableID string) string {
+	pc.mu.RLock()
+	var metricKey proxyMetricLabels
+	found := false
+	for _, proxy := range pc.proxies {
+		if proxy.StableID == "" {
+			proxy.StableID = proxy.GenerateStableID()
+		}
+		if proxy.StableID == stableID {
+			metricKey = proxyMetricKey(proxy)
+			found = true
+			break
+		}
+	}
+	pc.mu.RUnlock()
+
+	if !found {
+		return ""
+	}
+	v, ok := pc.results.Load(metricKey)
+	if !ok {
+		return ""
+	}
+	return v.(proxyResult).exitIP
 }
 
 func (pc *ProxyChecker) GetProxyByStableID(stableID string) (*models.ProxyConfig, bool) {

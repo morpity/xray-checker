@@ -38,6 +38,9 @@ type proxyPayload struct {
 	Online    bool           `json:"online"`
 	LatencyMs *int           `json:"latency_ms,omitempty"`
 	Checks    []checkPayload `json:"checks,omitempty"`
+	// IP выхода в интернет через хост (у каскада — выходная нода). "" — не узнали (туннель мёртв);
+	// не шлём вовсе (nil) — метод не download, IP не спрашивали. Дашборд и алерт различают: "" — «→ ?»
+	ExitIP *string `json:"exit_ip,omitempty"`
 }
 
 // checkPayload — одна проверка скачиванием одного адреса у прокси (только метод download).
@@ -76,6 +79,15 @@ func optionalInt64(value int64) *int {
 	}
 	v := int(value)
 	return &v
+}
+
+// exitIP — IP выхода для отчёта: спрашивается только в методе download, иначе поле не шлём.
+func exitIP(proxyChecker *checker.ProxyChecker, stableID string) *string {
+	if config.CLIConfig.Proxy.CheckMethod != "download" {
+		return nil
+	}
+	ip := proxyChecker.GetExitIPByStableID(stableID)
+	return &ip
 }
 
 func buildPayload(proxyChecker *checker.ProxyChecker, version string) (reportPayload, error) {
@@ -127,6 +139,7 @@ func buildPayload(proxyChecker *checker.ProxyChecker, version string) (reportPay
 			Online:    status,
 			LatencyMs: optionalInt64(latency.Milliseconds()),
 			Checks:    checks,
+			ExitIP:    exitIP(proxyChecker, proxy.StableID),
 		})
 	}
 

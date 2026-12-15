@@ -127,8 +127,8 @@ func TestPingDecidesOnline(t *testing.T) {
 		if len(checks) != 2 || !checks[1].Success || checks[1].Via != "xray" {
 			t.Fatalf("checks=%+v: ждали сайт ok, затем пинг через xray ok", checks)
 		}
-		if conns != 3 {
-			t.Errorf("через SOCKS прошло %d соединений, ждали 3: сайт и 2 попытки пинга (2 удачных — исход ясен)", conns)
+		if conns != 4 {
+			t.Errorf("через SOCKS прошло %d соединений, ждали 4: сайт, 2 попытки пинга (2 удачных — исход ясен) и IP выхода", conns)
 		}
 		if latency != checks[0].TTFB {
 			t.Errorf("задержка %v, ждали TTFB сайта %v", latency, checks[0].TTFB)

@@ -147,8 +147,8 @@ func TestOnlineOnlyWhenAllXrayURLsDownload(t *testing.T) {
 		if !online {
 			t.Fatalf("ждали online, checks=%+v", checks)
 		}
-		if conns != 2 {
-			t.Errorf("через SOCKS прошло %d соединений, ждали 2 (по одному на адрес через xray)", conns)
+		if conns != 3 {
+			t.Errorf("через SOCKS прошло %d соединений, ждали 3 (по одному на адрес через xray и IP выхода)", conns)
 		}
 		if len(checks) != 3 || checks[0].Via != "xray" || checks[1].Via != "xray" || checks[2].Via != "direct" || checks[2].Success {
 			t.Fatalf("checks=%+v: ждали xray ok, xray ok, direct fail", checks)
@@ -206,5 +206,26 @@ func TestCheckByDownloadResult(t *testing.T) {
 				t.Fatalf("Total не заполнен: %+v", r)
 			}
 		})
+	}
+}
+
+// Ловит: IP выхода (у каскада — выходная нода) не узнаётся в методе download, или пропадает,
+// когда хост лежит: тогда в алерте у лежащего хоста не было бы выходной.
+func TestExitIPKeptWhenHostDown(t *testing.T) {
+	site := testSite(t).URL
+	port, _ := testSocks5(t)
+	p := &models.ProxyConfig{Protocol: "socks", Server: "10.0.0.1", Port: 1080, Name: "host", StableID: "id", Index: 0}
+	pc := NewProxyChecker([]*models.ProxyConfig{p}, port, site+"/ip", 5, "", []string{site + "/bytes/100"}, 5, 50, nil, 0, "download", 0)
+
+	pc.CheckAllProxies()
+	if got := pc.GetExitIPByStableID("id"); got != "1.2.3.4" {
+		t.Fatalf("IP выхода %q, ждали 1.2.3.4 (ответ /ip через туннель)", got)
+	}
+
+	// Сервис IP не ответил адресом (пустое тело) — остаётся прошлый
+	pc.ipCheck = site + "/status/500"
+	pc.CheckAllProxies()
+	if got := pc.GetExitIPByStableID("id"); got != "1.2.3.4" {
+		t.Fatalf("IP выхода %q после неудачного запроса, ждали прошлый 1.2.3.4", got)
 	}
 }

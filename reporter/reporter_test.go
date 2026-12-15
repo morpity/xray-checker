@@ -91,8 +91,13 @@ func TestPayloadMatchesIngestContract(t *testing.T) {
 		t.Fatalf("proxies: %d", len(proxies))
 	}
 	px := proxies[0].(map[string]any)
-	if k := keys(px); k != "address,checks,name,online,protocol,stable_id" {
+	if k := keys(px); k != "address,checks,exit_ip,name,online,protocol,stable_id" {
 		t.Errorf("proxy: %s", k)
+	}
+	// Хост мёртв — IP выхода не узнали: exit_ip пустой, но есть (дашборд и алерт покажут «→ ?»).
+	// Ловит: пустой IP не шлётся — не отличить от старого checker'а, который IP не спрашивает
+	if px["exit_ip"] != "" {
+		t.Errorf("exit_ip=%v, ждали пустую строку", px["exit_ip"])
 	}
 	if px["online"] != false || px["address"] != "10.0.0.1:443" {
 		t.Errorf("proxy online=%v address=%v", px["online"], px["address"])
