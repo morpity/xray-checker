@@ -209,9 +209,10 @@ func TestCheckByDownloadResult(t *testing.T) {
 	}
 }
 
-// Ловит: IP выхода (у каскада — выходная нода) не узнаётся в методе download, или пропадает,
-// когда хост лежит: тогда в алерте у лежащего хоста не было бы выходной.
-func TestExitIPKeptWhenHostDown(t *testing.T) {
+// Ловит: IP выхода (у каскада — выходная нода) не узнаётся в методе download; не узнали — checker
+// повторяет прошлый IP из своего кеша: тогда он затирает в ingest свежий, узнанный другой точкой
+// (ревью ext-grafana#9). Последний известный хранит ingest, checker шлёт пусто.
+func TestExitIPEmptyWhenNotLearned(t *testing.T) {
 	site := testSite(t).URL
 	port, _ := testSocks5(t)
 	p := &models.ProxyConfig{Protocol: "socks", Server: "10.0.0.1", Port: 1080, Name: "host", StableID: "id", Index: 0}
@@ -222,10 +223,10 @@ func TestExitIPKeptWhenHostDown(t *testing.T) {
 		t.Fatalf("IP выхода %q, ждали 1.2.3.4 (ответ /ip через туннель)", got)
 	}
 
-	// Сервис IP не ответил адресом (пустое тело) — остаётся прошлый
+	// Сервис IP не ответил адресом (пустое тело) — пусто, не прошлый
 	pc.ipCheck = site + "/status/500"
 	pc.CheckAllProxies()
-	if got := pc.GetExitIPByStableID("id"); got != "1.2.3.4" {
-		t.Fatalf("IP выхода %q после неудачного запроса, ждали прошлый 1.2.3.4", got)
+	if got := pc.GetExitIPByStableID("id"); got != "" {
+		t.Fatalf("IP выхода %q после неудачного запроса, ждали пустой", got)
 	}
 }

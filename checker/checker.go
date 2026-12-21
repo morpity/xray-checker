@@ -286,13 +286,11 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 			}
 		}
 		// IP выхода в интернет через хост (у каскада — выходная нода). Не узнали (хост лежит,
-		// вместо IP пришло что-то другое) — последний известный, чтобы у лежащего хоста он был.
+		// вместо IP пришло что-то другое) — пусто: прошлый IP не повторяем, иначе он затрёт свежий,
+		// узнанный другой точкой. Последний известный хранит ingest (xray_host_exits).
 		exitIP, _, err := pc.exitIP(client)
 		if err != nil || net.ParseIP(exitIP) == nil {
 			exitIP = ""
-			if prev, ok := pc.results.Load(metricKey); ok {
-				exitIP = prev.(proxyResult).exitIP
-			}
 		}
 		wg.Wait()
 		checks = append(checks, direct...)
