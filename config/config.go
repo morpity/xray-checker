@@ -10,6 +10,9 @@ import (
 var CLIConfig CLI
 var Version string
 
+// IgnoredEnv — env-переменные, которые точка NPVPN задала, но они не действуют (см. FixProbeSettings).
+var IgnoredEnv []string
+
 func Parse(version string) {
 	Version = version
 	ctx := kong.Parse(&CLIConfig,
@@ -19,7 +22,9 @@ func Parse(version string) {
 			"version": version,
 		},
 	)
-	_ = ctx
+	ignored, err := FixProbeSettings(&CLIConfig)
+	ctx.FatalIfErrorf(err)
+	IgnoredEnv = ignored
 }
 
 type CLI struct {

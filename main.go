@@ -32,6 +32,9 @@ func main() {
 	logger.SetLevel(logLevel)
 
 	logger.Startup("Xray Checker %s", version)
+	if len(config.IgnoredEnv) > 0 {
+		logger.Warn("Ignoring %s: NPVPN probe check settings are fixed in the image (only SUBSCRIPTION_URL, REPORT_URL, REPORT_TOKEN, PROBE_SLUG are read) — remove them from probe.env", strings.Join(config.IgnoredEnv, ", "))
+	}
 	if logLevel == logger.LevelNone {
 		logger.Startup("Log level: none (silent mode)")
 	}
