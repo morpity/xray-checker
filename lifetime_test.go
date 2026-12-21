@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -60,5 +63,32 @@ func TestStrippedConfigHasNoSecrets(t *testing.T) {
 	}
 	if models.ConfigHash(raw) == "" {
 		t.Fatal("empty hash")
+	}
+}
+
+// Ловит: после перезапуска (последнего удачного списка в памяти нет) подписка не скачалась, её конфиги
+// молча пропали из отчёта — ingest засчитывает их отсутствие пропуском и хоронит непроверенные конфиги.
+// Подписка с прошлым списком в пропущенные не попадает: её конфиги проверены по прошлому списку.
+func TestRefreshReportsSkippedSubscription(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	l := &lifetime{
+		sources: []lifetimeSource{{url: srv.URL + "/sub", prod: "foreign"}},
+		last:    map[string][]*models.ProxyConfig{},
+		turn:    map[string]int{},
+	}
+	if err := l.refresh(); err == nil {
+		t.Fatal("ждали ошибку: подписок нет совсем")
+	}
+	if want := []string{host(srv.URL)}; !reflect.DeepEqual(l.skipped, want) {
+		t.Fatalf("skipped = %v, ждали %v", l.skipped, want)
+	}
+	// следующий проход начинается с чистого списка, а не копит прошлые
+	l.sources = nil
+	_ = l.refresh()
+	if len(l.skipped) != 0 {
+		t.Fatalf("skipped = %v, ждали пусто", l.skipped)
 	}
 }

@@ -115,6 +115,7 @@ type lifetime struct {
 	checker   *checker.ProxyChecker
 	configs   []*models.ProxyConfig
 	last      map[string][]*models.ProxyConfig // последний удачный список каждой подписки
+	skipped   []string                         // подписки прохода: не отдались и подменить нечем
 	turn      map[string]int                   // домен -> номер прохода: какой его IP брать
 	resolve   func(string) []string            // домен -> его IPv4 (тесты подменяют)
 }
@@ -135,7 +136,7 @@ func (l *lifetime) iteration() {
 		logger.Info("Lifetime check, attempt %d/%d: %d failed proxies", try, lifetimeAttempts, len(failed))
 		l.checker.CheckProxies(failed)
 	}
-	if err := reporter.SendLifetimeReport(l.checker, l.configs, l.version, l.reportURL); err != nil {
+	if err := reporter.SendLifetimeReport(l.checker, l.configs, l.skipped, l.version, l.reportURL); err != nil {
 		logger.Error("Lifetime report failed: %v", err)
 	}
 }
@@ -153,10 +154,12 @@ func (l *lifetime) failed() []*models.ProxyConfig {
 
 // refresh — скачать все подписки, у доменов подставить следующий IP, пересобрать свой xray.
 // Подписка не отдалась (сеть, заглушка «Приложение не поддерживается») — берём её последний удачный
-// список: ingest считает «нет в прогоне» за пропажу, а это не пропажа. Ни разу не отдалась —
-// не участвует (в лог каждый проход).
+// список: ingest считает «нет в прогоне» за пропажу, а это не пропажа. Ни разу не отдалась (после
+// перезапуска список в памяти пуст) — не участвует и идёт в отчёт как пропущенная: ingest не считает
+// пропуском отсутствие её конфигов.
 func (l *lifetime) refresh() error {
 	var all []*models.ProxyConfig
+	l.skipped = nil
 	for _, src := range l.sources {
 		configs, _, err := subscription.ReadFromSource(src.url)
 		if err != nil {
@@ -171,6 +174,7 @@ func (l *lifetime) refresh() error {
 				all = append(all, prev...)
 			} else {
 				logger.Warn("Lifetime subscription %s: %v — skipped", host(src.url), err)
+				l.skipped = append(l.skipped, host(src.url))
 			}
 			continue
 		}

@@ -42,6 +42,9 @@ type lifetimePayload struct {
 	Proxies        []lifetimeProxy `json:"proxies"`
 	// домен подписки -> полный адрес (секрет): ingest хранит для кнопки «скопировать» на дашборде
 	Subscriptions map[string]string `json:"subscriptions,omitempty"`
+	// домены подписок, которые в этом проходе не скачались и подменить их нечем: их конфиги не проверяли,
+	// ingest не считает их отсутствие пропуском
+	SkippedSubscriptions []string `json:"skipped_subscriptions,omitempty"`
 }
 
 // LifetimeReportURL — адрес отчёта Lifetime у того же ingest'а: REPORT_URL .../xray-probe/<prod>/report
@@ -64,9 +67,10 @@ func ReportProd(reportURL string) string {
 }
 
 // SendLifetimeReport — результаты прохода Lifetime (чужие подписки) по configs, как их проверил pc:
-// жив — скачался адрес прохода (YouTube) через конфиг.
-func SendLifetimeReport(pc *checker.ProxyChecker, configs []*models.ProxyConfig, version, url string) error {
-	return sendLifetime(pc, configs, version, url, func(c *models.ProxyConfig) bool {
+// жив — скачался адрес прохода (YouTube) через конфиг. skipped — подписки, которые не скачались.
+func SendLifetimeReport(pc *checker.ProxyChecker, configs []*models.ProxyConfig, skipped []string,
+	version, url string) error {
+	return sendLifetime(pc, configs, skipped, version, url, func(c *models.ProxyConfig) bool {
 		ok, _, _, _ := pc.GetProxyResultByStableID(c.StableID)
 		return ok
 	})
@@ -96,7 +100,7 @@ func SendOwnLifetimeReport(pc *checker.ProxyChecker, version string) error {
 		}
 		configs = append(configs, &c)
 	}
-	return sendLifetime(pc, configs, version, url, func(c *models.ProxyConfig) bool {
+	return sendLifetime(pc, configs, nil, version, url, func(c *models.ProxyConfig) bool {
 		return OwnAlive(pc.GetDownloadChecksByStableID(c.StableID), func() bool {
 			ok, _, _, _ := pc.GetProxyResultByStableID(c.StableID)
 			return ok
@@ -123,7 +127,7 @@ func subHost(raw string) string {
 	return raw
 }
 
-func sendLifetime(pc *checker.ProxyChecker, configs []*models.ProxyConfig, version, url string,
+func sendLifetime(pc *checker.ProxyChecker, configs []*models.ProxyConfig, skipped []string, version, url string,
 	alive func(*models.ProxyConfig) bool) error {
 	slug := strings.TrimSpace(config.CLIConfig.Report.Slug)
 	if slug == "" {
@@ -135,9 +139,10 @@ func sendLifetime(pc *checker.ProxyChecker, configs []*models.ProxyConfig, versi
 	}
 
 	payload := lifetimePayload{
-		Probe:          probeMeta{Slug: slug, Name: slug},
-		CheckedAt:      time.Now().UTC(),
-		CheckerVersion: version,
+		Probe:                probeMeta{Slug: slug, Name: slug},
+		CheckedAt:            time.Now().UTC(),
+		CheckerVersion:       version,
+		SkippedSubscriptions: skipped,
 	}
 	online := 0
 	for _, c := range configs {
