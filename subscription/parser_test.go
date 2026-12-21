@@ -291,3 +291,30 @@ func TestConvertOutboundJSON_MetricsLabels(t *testing.T) {
 		t.Errorf("expected nil MetricsLabels, got %v", pc3.MetricsLabels)
 	}
 }
+
+// convertOutbound заполняет ConfigHash: у двух пользователей одного конфига он общий,
+// у другого конфига — свой. Без этого ingest не узнает, какой конфиг проверяли.
+func TestConvertOutbound_ConfigHash(t *testing.T) {
+	p := NewParser()
+	out := func(uuid, sni string) []byte {
+		return []byte(`{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":"1.2.3.4",
+			"port":443,"users":[{"id":"` + uuid + `","encryption":"none"}]}]},
+			"streamSettings":{"network":"tcp","security":"reality",
+			"realitySettings":{"serverName":"` + sni + `","publicKey":"PBK","shortId":"ab"}}}`)
+	}
+	a, errA := p.convertOutbound(out("11111111-1111-1111-1111-111111111111", "ya.ru"), 0, nil)
+	b, errB := p.convertOutbound(out("22222222-2222-2222-2222-222222222222", "ya.ru"), 0, nil)
+	c, errC := p.convertOutbound(out("11111111-1111-1111-1111-111111111111", "vk.com"), 0, nil)
+	if errA != nil || errB != nil || errC != nil || a == nil || b == nil || c == nil {
+		t.Fatalf("convert: %v %v %v", errA, errB, errC)
+	}
+	if len(a.ConfigHash) != 64 {
+		t.Fatalf("ConfigHash не заполнен: %q", a.ConfigHash)
+	}
+	if a.ConfigHash != b.ConfigHash {
+		t.Errorf("другой пользователь — должен быть тот же хеш")
+	}
+	if a.ConfigHash == c.ConfigHash {
+		t.Errorf("другой SNI — должен быть другой хеш")
+	}
+}

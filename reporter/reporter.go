@@ -41,6 +41,9 @@ type proxyPayload struct {
 	// IP выхода в интернет через хост (у каскада — выходная нода). "" — не узнали (туннель мёртв);
 	// не шлём вовсе (nil) — метод не download, IP не спрашивали. Дашборд и алерт различают: "" — «→ ?»
 	ExitIP *string `json:"exit_ip,omitempty"`
+	// Хеш конфига без пользовательских полей (models.ConfigHash): по нему ingest ведёт
+	// xray_host_configs, а база конфигов находит, какой конфиг проверяли. Нет хеша — не шлём.
+	ConfigHash string `json:"config_hash,omitempty"`
 }
 
 // checkPayload — одна проверка скачиванием одного адреса у прокси (только метод download).
@@ -131,15 +134,16 @@ func buildPayload(proxyChecker *checker.ProxyChecker, version string) (reportPay
 
 		address := fmt.Sprintf("%s:%d", proxy.Server, proxy.Port)
 		proxyResults = append(proxyResults, proxyPayload{
-			StableID:  proxy.StableID,
-			Name:      proxy.Name,
-			SubName:   proxy.SubName,
-			Protocol:  proxy.Protocol,
-			Address:   address,
-			Online:    status,
-			LatencyMs: optionalInt64(latency.Milliseconds()),
-			Checks:    checks,
-			ExitIP:    exitIP(proxyChecker, proxy.StableID),
+			StableID:   proxy.StableID,
+			Name:       proxy.Name,
+			SubName:    proxy.SubName,
+			Protocol:   proxy.Protocol,
+			Address:    address,
+			Online:     status,
+			LatencyMs:  optionalInt64(latency.Milliseconds()),
+			Checks:     checks,
+			ExitIP:     exitIP(proxyChecker, proxy.StableID),
+			ConfigHash: proxy.ConfigHash,
 		})
 	}
 
@@ -185,7 +189,12 @@ func buildPayload(proxyChecker *checker.ProxyChecker, version string) (reportPay
 }
 
 func SendReport(proxyChecker *checker.ProxyChecker, version string) error {
-	reportURL := strings.TrimSpace(config.CLIConfig.Report.URL)
+	return SendReportTo(proxyChecker, version, config.CLIConfig.Report.URL)
+}
+
+// SendReportTo — отчёт проверки на заданный адрес (REPORT_URL).
+func SendReportTo(proxyChecker *checker.ProxyChecker, version string, reportURL string) error {
+	reportURL = strings.TrimSpace(reportURL)
 	if reportURL == "" {
 		return nil
 	}

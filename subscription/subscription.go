@@ -158,6 +158,16 @@ func ReadFromSource(source string) ([]*models.ProxyConfig, string, error) {
 	return result.Configs, result.Name, nil
 }
 
+// ReadFromSourceAsClient — как ReadFromSource, но с userAgent и HWID checker'а. Для чужих подписок,
+// которые на заголовки по умолчанию отдают заглушку «Приложение не поддерживается».
+func ReadFromSourceAsClient(source, userAgent string) ([]*models.ProxyConfig, string, error) {
+	result, err := (&Parser{clientUA: userAgent}).Parse(source)
+	if err != nil {
+		return nil, "", err
+	}
+	return result.Configs, result.Name, nil
+}
+
 func ResolveDomainsForConfigs(configs []*models.ProxyConfig) ([]*models.ProxyConfig, error) {
 	var out []*models.ProxyConfig
 	for _, cfg := range configs {
@@ -182,6 +192,7 @@ func ResolveDomainsForConfigs(configs []*models.ProxyConfig) ([]*models.ProxyCon
 		for _, ip := range ips {
 			clone := *cfg
 			clone.Server = ip.String()
+			clone.EntryDomain = cfg.Server // домен входа — для записей Lifetime (reporter/lifetime.go)
 			clone.StableID = clone.GenerateStableID()
 			resolved = append(resolved, resolvedConfig{
 				config:   &clone,

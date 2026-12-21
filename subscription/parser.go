@@ -31,7 +31,11 @@ const (
 	subscriptionJSONUserAgent = "Happ/1.0"
 )
 
-type Parser struct{}
+type Parser struct {
+	// clientUA — запрос с этим User-Agent и HWID checker'а, без прочих заголовков приложения
+	// (запасной запрос чужих подписок: старый Happ/1.0 панели отвергают заглушкой)
+	clientUA string
+}
 
 type fetchResult struct {
 	Content []byte
@@ -880,6 +884,21 @@ func (p *Parser) detectSourceType(source string) string {
 	return "raw"
 }
 
+// hwidFor — HWID для подписки: свой из FOREIGN_HWID по домену (лимит устройств, место занято
+// чужим устройством), иначе постоянный HWID checker'а.
+func hwidFor(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return subscriptionHWID
+	}
+	for _, kv := range config.CLIConfig.Foreign.HWID {
+		if host, hwid, ok := strings.Cut(strings.TrimSpace(kv), "="); ok && strings.EqualFold(host, u.Hostname()) && hwid != "" {
+			return hwid
+		}
+	}
+	return subscriptionHWID
+}
+
 func (p *Parser) fetchURLContent(source string) (*fetchResult, error) {
 	cleanURL, fragmentName := p.extractURLFragment(source)
 
@@ -891,6 +910,10 @@ func (p *Parser) fetchURLContent(source string) (*fetchResult, error) {
 	sub := config.CLIConfig.Subscription
 	req.Header.Set("Accept", "*/*")
 	switch {
+	case p.clientUA != "":
+		// постоянный HWID checker'а: панель с лимитом устройств считает его одним устройством
+		req.Header.Set("User-Agent", p.clientUA)
+		req.Header.Set("X-Hwid", hwidFor(cleanURL))
 	case sub.UserAgent != "":
 		// Explicit override: the user controls exactly which client to impersonate.
 		req.Header.Set("User-Agent", sub.UserAgent)
@@ -898,13 +921,13 @@ func (p *Parser) fetchURLContent(source string) (*fetchResult, error) {
 		// App-like headers so panels (e.g. Remnawave) return full JSON configs with
 		// individual grouped/balancer nodes instead of collapsed base64 share links.
 		req.Header.Set("User-Agent", subscriptionJSONUserAgent)
-		req.Header.Set("X-Hwid", subscriptionHWID)
+		req.Header.Set("X-Hwid", hwidFor(cleanURL))
 	default:
 		req.Header.Set("User-Agent", "Xray-Checker")
 		req.Header.Set("X-Device-OS", "CheckerOS")
 		req.Header.Set("X-Ver-OS", config.Version)
 		req.Header.Set("X-Device-Model", "Xray-Checker Pro Max")
-		req.Header.Set("X-Hwid", subscriptionHWID)
+		req.Header.Set("X-Hwid", hwidFor(cleanURL))
 	}
 
 	// User-supplied headers are applied last so they can override any of the above.
@@ -1191,6 +1214,9 @@ func (p *Parser) convertOutbound(raw json.RawMessage, index int, originalData ma
 		Name:          baseOutbound.SendThrough,
 		Protocol:      baseOutbound.Protocol,
 		MetricsLabels: sanitizeMetricsLabels(baseOutbound.MetricsLabels),
+		// До всех веток (в т.ч. WireGuard): хеш от исходного outbound'а, а не от разобранных полей.
+		ConfigHash: models.ConfigHash(raw),
+		ConfigJSON: models.StrippedConfig(raw),
 	}
 
 	if pc.Name == "" {

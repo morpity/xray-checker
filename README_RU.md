@@ -110,8 +110,9 @@ docker run -d \
 
 **Точка NPVPN (задан `REPORT_URL`) читает из env только `SUBSCRIPTION_URL`, `REPORT_URL`, `REPORT_TOKEN`,
 `PROBE_SLUG`** (и необязательные `PROBE_REGION`, `PROBE_CITY`, а также `XRAY_*`, `METRICS_*`, `WEB_*`,
-`LOG_LEVEL`, `RUN_ONCE` — они не меняют, что проверяется). Все `SUBSCRIPTION_*`, кроме адреса, и все `PROXY_*`
-берутся из таблицы ниже: все точки шлют в один дашборд и должны проверять одинаково. Если такие переменные
+`LOG_LEVEL`, `RUN_ONCE` — они не меняют, что проверяется), а для Lifetime (NPVPN-2402) — `LIFETIME_ENABLED`,
+`LIFETIME_XRAY_START_PORT`, `FOREIGN_SUBSCRIPTION_URL`, `FOREIGN_HWID`. Все `SUBSCRIPTION_*`, кроме адреса, все `PROXY_*`,
+остальные `LIFETIME_*` и `FOREIGN_*` берутся из таблицы ниже: все точки шлют в один дашборд и должны проверять одинаково. Если такие переменные
 остались в старом `probe.env`, при старте в логе будет `Ignoring …` — удалите их. Без `REPORT_URL` (обычный
 xray-checker) таблица — значения по умолчанию, env их меняет.
 
@@ -155,6 +156,10 @@ xray-checker) таблица — значения по умолчанию, env �
 | `PROBE_REGION`, `PROBE_CITY` | Необязательные подписи; дашборд берёт регион и оператора по публичному IP точки. | Пусто |
 | `LOG_LEVEL` | Уровень логов Xray Checker. Допустимые значения — `debug`, `info`, `warn`, `error`, `none`. | `info` |
 | `RUN_ONCE` | Завершает процесс после одного цикла проверки. | `false` |
+| `LIFETIME_ENABLED` | Lifetime (дашборд Xray Config Lifetime): после каждого основного прохода свои конфиги уходят в `/xray-lifetime/report` (жив — прошла основная проверка YouTube через хост), раз в 2 ч — проход по чужим подпискам. | `false` |
+| `FOREIGN_SUBSCRIPTION_URL` | Чужие подписки через запятую; каждую качаем с `FOREIGN_HWID`, при отказе — с UA Happ, иначе последний удачный список. Через конфиг — до 20 000 байт `https://www.youtube.com/`, до 3 попыток. | Пусто |
+| `FOREIGN_HWID` | HWID для чужих подписок (секрет). | Пусто |
+| `LIFETIME_XRAY_START_PORT` | Первый локальный порт xray для прохода Lifetime (свой xray, не мешает основному). | `20000` |
 
 ### Docker без отправки отчётов
 

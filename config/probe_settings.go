@@ -11,11 +11,44 @@ import (
 // Точка NPVPN (задан REPORT_URL) проверяет ровно так, как зашито в образ: все точки шлют в один дашборд,
 // и он сравнивает их между собой. Настройки проверок и подписки из env точки не берутся — иначе старый
 // probe.env (PROXY_DOWNLOAD_URL, PROXY_DOWNLOAD_MIN_SIZE…) молча меняет, что проверяет точка.
-// Точка задаёт только, кто она и куда шлёт: SUBSCRIPTION_URL, REPORT_URL, REPORT_TOKEN, PROBE_SLUG.
+// Точка задаёт только, кто она и куда шлёт (REPORT_*, PROBE_*), и своё из keepFromEnv (KeptEnv).
 // Без REPORT_URL (обычный xray-checker) env работает как раньше.
 
-// subscription-url — адрес подписки точки, его не трогаем; остальное в Subscription и всё в Proxy — фиксировано.
-var keepFromEnv = map[string]bool{"subscription-url": true}
+// Остаются из env — то, что своё у каждой точки: её подписки (секрет), включён ли у неё проход Lifetime,
+// HWID чужих подписок (секрет), локальные порты xray. Остальное в Subscription, Proxy, Lifetime, Foreign
+// фиксировано: интервал и адрес прохода Lifetime, прод чужих подписок — те же на всех точках.
+var keepFromEnv = map[string]bool{
+	"subscription-url":         true,
+	"lifetime-enabled":         true,
+	"lifetime-xray-start-port": true,
+	"foreign-subscription-url": true,
+	"foreign-hwid":             true,
+}
+
+// fixedGroups — группы настроек, которые у точки NPVPN фиксированы (кроме keepFromEnv).
+func fixedGroups(c *CLI) []reflect.Value {
+	return []reflect.Value{
+		reflect.ValueOf(&c.Subscription).Elem(),
+		reflect.ValueOf(&c.Proxy).Elem(),
+		reflect.ValueOf(&c.Lifetime).Elem(),
+		reflect.ValueOf(&c.Foreign).Elem(),
+	}
+}
+
+// KeptEnv — env-переменные из фиксированных групп, которые точка всё же читает (keepFromEnv), для строки в лог:
+// список из того же keepFromEnv, поэтому лог не расходится с кодом.
+func KeptEnv() []string {
+	var kept []string
+	for _, group := range fixedGroups(&CLI{}) {
+		t := group.Type()
+		for i := 0; i < t.NumField(); i++ {
+			if f := t.Field(i); keepFromEnv[f.Tag.Get("name")] && f.Tag.Get("env") != "" {
+				kept = append(kept, f.Tag.Get("env"))
+			}
+		}
+	}
+	return kept
+}
 
 // FixProbeSettings возвращает фиксированные поля к значениям по умолчанию, если задан REPORT_URL.
 // Результат — env-переменные, которые были заданы и проигнорированы (для строки в лог).
@@ -24,10 +57,7 @@ func FixProbeSettings(c *CLI) ([]string, error) {
 		return nil, nil
 	}
 	var ignored []string
-	for _, group := range []reflect.Value{
-		reflect.ValueOf(&c.Subscription).Elem(),
-		reflect.ValueOf(&c.Proxy).Elem(),
-	} {
+	for _, group := range fixedGroups(c) {
 		t := group.Type()
 		for i := 0; i < t.NumField(); i++ {
 			f := t.Field(i)

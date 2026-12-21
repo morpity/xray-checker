@@ -38,14 +38,21 @@ type CLI struct {
 	} `embed:"" prefix:""`
 
 	Proxy struct {
-		CheckInterval         int      `name:"proxy-check-interval" help:"Interval for proxy checks in seconds" default:"120" env:"PROXY_CHECK_INTERVAL"`
-		CheckConcurrency      int      `name:"proxy-check-concurrency" help:"Max proxies checked in parallel per cycle (0 = unlimited)" default:"0" env:"PROXY_CHECK_CONCURRENCY"`
-		CheckMethod           string   `name:"proxy-check-method" help:"Method for checking proxy, ip, status or download" default:"download" env:"PROXY_CHECK_METHOD"`
-		IpCheckUrl            string   `name:"proxy-ip-check-url" help:"Service URL for IP checking" default:"https://api.ipify.org?format=text" env:"PROXY_IP_CHECK_URL"`
-		StatusCheckUrl        string   `name:"proxy-status-check-url" help:"Response status generator, used by check-method=status" default:"http://cp.cloudflare.com/generate_204" env:"PROXY_STATUS_CHECK_URL"`
-		DownloadUrlTarget     []string `name:"proxy-download-url" help:"URL for file download checking, used by check-method=download" default:"https://speed.cloudflare.com/__down?bytes=100000,https://www.youtube.com/" env:"PROXY_DOWNLOAD_URL"`
-		DownloadTimeout       int      `name:"proxy-download-timeout" help:"Timeout for download checking in seconds" default:"12" env:"PROXY_DOWNLOAD_TIMEOUT"`
-		DownloadMinSize       int64    `name:"proxy-download-min-size" help:"Minimum bytes to download for successful check" default:"35000" env:"PROXY_DOWNLOAD_MIN_SIZE"`
+		CheckInterval      int      `name:"proxy-check-interval" help:"Interval for proxy checks in seconds" default:"120" env:"PROXY_CHECK_INTERVAL"`
+		CheckConcurrency   int      `name:"proxy-check-concurrency" help:"Max proxies checked in parallel per cycle (0 = unlimited)" default:"0" env:"PROXY_CHECK_CONCURRENCY"`
+		CheckMethod        string   `name:"proxy-check-method" help:"Method for checking proxy, ip, status or download" default:"download" env:"PROXY_CHECK_METHOD"`
+		IpCheckUrl         string   `name:"proxy-ip-check-url" help:"Service URL for IP checking" default:"https://api.ipify.org?format=text" env:"PROXY_IP_CHECK_URL"`
+		IpCheckFallbackUrl string   `name:"proxy-ip-check-fallback-url" help:"Выходной IP через хост, если PROXY_IP_CHECK_URL не ответил IP (сервер режет ipify); пусто — без запасного" default:"https://ipv4.icanhazip.com" env:"PROXY_IP_CHECK_FALLBACK_URL"`
+		StatusCheckUrl     string   `name:"proxy-status-check-url" help:"Response status generator, used by check-method=status" default:"http://cp.cloudflare.com/generate_204" env:"PROXY_STATUS_CHECK_URL"`
+		DownloadUrlTarget  []string `name:"proxy-download-url" help:"URL for file download checking, used by check-method=download" default:"https://speed.cloudflare.com/__down?bytes=100000,https://www.youtube.com/" env:"PROXY_DOWNLOAD_URL"`
+		DownloadTimeout    int      `name:"proxy-download-timeout" help:"Timeout for download checking in seconds" default:"12" env:"PROXY_DOWNLOAD_TIMEOUT"`
+		DownloadMinSize    int64    `name:"proxy-download-min-size" help:"Minimum bytes to download for successful check" default:"35000" env:"PROXY_DOWNLOAD_MIN_SIZE"`
+		// LTE: дорогой трафик — проверять реже и легче (checker.lteMode). Пустой PROXY_LTE_MATCH — как все.
+		LTEMatch              string   `name:"proxy-lte-match" help:"Хосты с этим в имени проверяются реже и легче" default:"[LTE]" env:"PROXY_LTE_MATCH"`
+		LTEEveryRuns          int      `name:"proxy-lte-every-runs" help:"LTE online: проверка раз в столько проходов" default:"3" env:"PROXY_LTE_EVERY_RUNS"`
+		LTEHeavyEvery         int      `name:"proxy-lte-heavy-every" help:"LTE online: скачивание сайтов раз в столько проверок" default:"2" env:"PROXY_LTE_HEAVY_EVERY"`
+		LTESiteMatch          string   `name:"proxy-lte-site-match" help:"LTE: адреса с этим — с меньшим порогом" default:"youtube.com" env:"PROXY_LTE_SITE_MATCH"`
+		LTESiteMinSize        int64    `name:"proxy-lte-site-min-size" help:"LTE: порог для них, байт" default:"20000" env:"PROXY_LTE_SITE_MIN_SIZE"`
 		DownloadUrlCensor     []string `name:"proxy-download-url-censor" help:"URLs checked directly from the probe (no proxy), comma-separated: is the probe itself online" default:"https://max.ru/,https://ya.ru/,https://speed.cloudflare.com/__down?bytes=100000,https://telegram.org/dl/desktop/linux,https://www.youtube.com/" env:"PROXY_DOWNLOAD_URL_CENSOR"`
 		DownloadCensorMinSize int64    `name:"proxy-download-censor-min-size" help:"Minimum bytes for a successful direct check" default:"18000" env:"PROXY_DOWNLOAD_CENSOR_MIN_SIZE"`
 		PingUrl               []string `name:"proxy-ping-url" help:"Ping through each proxy like the INCY client, comma-separated URLs, each checked separately: GET without redirects, HTTP 200-399 within proxy-ping-timeout; up to 3 attempts per URL, passes if 2 succeed, otherwise the proxy fails; used by check-method=download, empty disables" default:"https://www.gstatic.com/generate_204" env:"PROXY_PING_URL"`
@@ -78,6 +85,28 @@ type CLI struct {
 		TrustedExternalAuth bool   `name:"web-trusted-external-auth" help:"Allow server details in public mode when an external auth proxy protects the dashboard" default:"false" env:"WEB_TRUSTED_EXTERNAL_AUTH"`
 		PublicShowProtocol  bool   `name:"web-public-show-protocol" help:"Show protocol badge on cards in public mode (always shown when not public)" default:"false" env:"WEB_PUBLIC_SHOW_PROTOCOL"`
 		CustomAssetsPath    string `name:"web-custom-assets-path" help:"Path to custom assets directory (logo.svg, favicon.ico, custom.css, index.html)" default:"" env:"WEB_CUSTOM_ASSETS_PATH"`
+	} `embed:"" prefix:""`
+
+	// Lifetime — отдельный лёгкий проход в том же процессе для дашборда Xray Config Lifetime:
+	// сколько живёт каждая комбинация «конфиг + домен + вход -> выход». Основные проверки (Node Checks,
+	// алерты) он не трогает. Раз в LIFETIME_CHECK_INTERVAL берёт чужие подписки (FOREIGN_SUBSCRIPTION_URL),
+	// свой xray на своих портах, через конфиг — YouTube до 20000 байт и выходной IP. Домен входа: на каждый
+	// проход — следующий его IP по кругу. Свои конфиги — из основных проверок, после каждого прохода.
+	// Отчёт — /xray-lifetime/report (адрес ingest'а из REPORT_URL).
+	Lifetime struct {
+		Enabled       bool   `name:"lifetime-enabled" help:"Lifetime: чужие подписки раз в LIFETIME_CHECK_INTERVAL, свои — по основным проверкам" default:"false" env:"LIFETIME_ENABLED"`
+		CheckInterval int    `name:"lifetime-check-interval" help:"Интервал прохода Lifetime, секунды" default:"7200" env:"LIFETIME_CHECK_INTERVAL"`
+		StartPort     int    `name:"lifetime-xray-start-port" help:"Первый порт xray прохода Lifetime (основные — с XRAY_START_PORT)" default:"20000" env:"LIFETIME_XRAY_START_PORT"`
+		CheckURL      string `name:"lifetime-check-url" help:"Что качать через чужой конфиг: сайт, закрытый с точки напрямую; жив, если пришло 20000 байт" default:"https://www.youtube.com/" env:"LIFETIME_CHECK_URL"`
+	} `embed:"" prefix:""`
+
+	// Чужие подписки (конкуренты): только в проходе Lifetime, в основные проверки не идут.
+	Foreign struct {
+		URLs []string `name:"foreign-subscription-url" help:"Чужие подписки через запятую: только для прохода Lifetime" env:"FOREIGN_SUBSCRIPTION_URL"`
+		Prod string   `name:"foreign-prod" help:"Прод записей Lifetime у чужих подписок" default:"foreign" env:"FOREIGN_PROD"`
+		// HWID чужого устройства, где у подписки лимит устройств и место уже занято: домен=hwid через запятую.
+		// Секрет — только в env (probe.env), не в коде и не в логах.
+		HWID []string `name:"foreign-hwid" help:"HWID подписок по домену: домен=hwid через запятую" env:"FOREIGN_HWID"`
 	} `embed:"" prefix:""`
 
 	Report struct {

@@ -42,7 +42,8 @@ func TestPayloadMatchesIngestContract(t *testing.T) {
 	config.CLIConfig.Report.City = "Екатеринбург"
 	config.CLIConfig.Proxy.CheckMethod = "download"
 
-	p := &models.ProxyConfig{Protocol: "vless", Server: "10.0.0.1", Port: 443, Name: "Германия #2", StableID: "id1"}
+	p := &models.ProxyConfig{Protocol: "vless", Server: "10.0.0.1", Port: 443, Name: "Германия #2", StableID: "id1",
+		ConfigHash: strings.Repeat("c", 64)}
 	pc := checker.NewProxyChecker([]*models.ProxyConfig{p}, 1, srv.URL+"/ip", 5, "",
 		[]string{srv.URL + "/x"}, 5, 50, []string{srv.URL + "/d"}, 50, "download", 0)
 	pc.CheckAllProxies()
@@ -91,8 +92,12 @@ func TestPayloadMatchesIngestContract(t *testing.T) {
 		t.Fatalf("proxies: %d", len(proxies))
 	}
 	px := proxies[0].(map[string]any)
-	if k := keys(px); k != "address,checks,exit_ip,name,online,protocol,stable_id" {
+	if k := keys(px); k != "address,checks,config_hash,exit_ip,name,online,protocol,stable_id" {
 		t.Errorf("proxy: %s", k)
+	}
+	// Ловит: хеш не дошёл до отчёта — ingest не узнает, какой конфиг проверяли.
+	if px["config_hash"] != strings.Repeat("c", 64) {
+		t.Errorf("config_hash=%v", px["config_hash"])
 	}
 	// Хост мёртв — IP выхода не узнали: exit_ip пустой, но есть (дашборд и алерт покажут «→ ?»).
 	// Ловит: пустой IP не шлётся — не отличить от старого checker'а, который IP не спрашивает
