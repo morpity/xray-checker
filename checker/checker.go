@@ -288,7 +288,6 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 		// IP выхода в интернет через хост (у каскада — выходная нода). Не узнали (хост лежит,
 		// вместо IP пришло что-то другое) — последний известный, чтобы у лежащего хоста он был.
 		exitIP, _, err := pc.exitIP(client)
-		exitIP = strings.TrimSpace(exitIP)
 		if err != nil || net.ParseIP(exitIP) == nil {
 			exitIP = ""
 			if prev, ok := pc.results.Load(metricKey); ok {
@@ -346,7 +345,8 @@ func (pc *ProxyChecker) checkByIP(client *http.Client) (bool, string, time.Durat
 }
 
 // exitIP — IP, с которого трафик через хост выходит в интернет (у каскада — выходная нода):
-// спрашивает PROXY_IP_CHECK_URL через туннель. Возвращает тело ответа как есть и время до первого байта.
+// спрашивает PROXY_IP_CHECK_URL через туннель. Возвращает тело ответа без пробелов и перевода строки — так же,
+// как RefreshCurrentIP свой IP: иначе "1.1.1.1\n" != "1.1.1.1" и метод ip считает туннель рабочим — и время до первого байта.
 func (pc *ProxyChecker) exitIP(client *http.Client) (string, time.Duration, error) {
 	req, err := http.NewRequest("GET", pc.ipCheck, nil)
 	if err != nil {
@@ -373,7 +373,7 @@ func (pc *ProxyChecker) exitIP(client *http.Client) (string, time.Duration, erro
 		return "", ttfb, err
 	}
 
-	return string(body), ttfb, nil
+	return strings.TrimSpace(string(body)), ttfb, nil
 }
 
 func (pc *ProxyChecker) checkByGen(client *http.Client) (bool, string, time.Duration, error) {

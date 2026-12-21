@@ -96,3 +96,21 @@ func TestIPServiceDownIPMethodSkipsRun(t *testing.T) {
 		t.Fatal("метод ip проверял хосты без своего IP")
 	}
 }
+
+// Ловит: метод ip считает туннель рабочим, когда трафик идёт мимо него. Свой IP обрезается
+// (RefreshCurrentIP), а IP через туннель — нет: "1.1.1.1" != "1.1.1.1\n" (ревью xray-checker#5).
+// Здесь «туннель» — прямой клиент: выходит тот же IP, проверка обязана провалиться.
+func TestIPMethodSameIPWithNewlineIsNotWorking(t *testing.T) {
+	srv := ipService(t, "1.1.1.1\n")
+	pc := NewProxyChecker(nil, 1, srv.URL, 5, "", nil, 5, 1, nil, 1, "ip", 0)
+	if _, err := pc.RefreshCurrentIP(); err != nil {
+		t.Fatal(err)
+	}
+	ok, msg, _, err := pc.checkByIP(&http.Client{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatalf("тот же IP с переводом строки принят за рабочий туннель: %s", msg)
+	}
+}
