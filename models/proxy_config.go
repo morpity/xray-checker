@@ -48,10 +48,18 @@ type ProxyConfig struct {
 	Index                int
 	Settings             map[string]string
 	StableID             string
-	RawXhttpSettings     string
-	RawKcpSettings       string
-	SubName              string
-	GroupName            string
+	ConfigHash           string          // sha256 outbound'а без пользовательских полей, см. config_hash.go
+	ConfigJSON           json.RawMessage // тот outbound, из которого ConfigHash (StrippedConfig)
+	// Lifetime (lifetime.go): домен входа, когда в Server подставлен один его IP; "" — вход сразу IP.
+	// Prod — прод записи Lifetime: свои — из REPORT_URL, чужие — FOREIGN_PROD.
+	EntryDomain      string
+	Prod             string
+	RawXhttpSettings string
+	RawKcpSettings   string
+	SubName          string
+	// SubURL — полный адрес подписки (секрет): только в отчёт Lifetime, для кнопки «скопировать» в Grafana
+	SubURL    string
+	GroupName string
 
 	// MetricsLabels holds operator-defined static labels parsed from a JSON
 	// outbound's "metricsLabels" object. They are exported as extra Prometheus

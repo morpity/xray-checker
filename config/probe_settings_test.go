@@ -3,6 +3,7 @@ package config
 import (
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -63,6 +64,43 @@ func TestProbeSettingsFixedInReportMode(t *testing.T) {
 	}
 }
 
+// Ловит: проход Lifetime на точке идёт с другим интервалом или адресом проверки (LIFETIME_CHECK_INTERVAL,
+// LIFETIME_CHECK_URL из старого env) или пишет чужие подписки не в тот прод — тогда «жизнь» на разных точках
+// считается по-разному. Своё у точки (включён ли проход, её чужие подписки, HWID, порты) — из env, как было.
+func TestLifetimeSettingsFixedInReportMode(t *testing.T) {
+	var clean CLI
+	t.Run("clean", func(t *testing.T) {
+		clean = parseEnv(t, withReport(map[string]string{"SUBSCRIPTION_URL": oldProbeEnv["SUBSCRIPTION_URL"]}))
+	})
+	cli := parseEnv(t, withReport(map[string]string{
+		"SUBSCRIPTION_URL":         oldProbeEnv["SUBSCRIPTION_URL"],
+		"LIFETIME_ENABLED":         "true",
+		"LIFETIME_CHECK_INTERVAL":  "60",
+		"LIFETIME_CHECK_URL":       "https://example.invalid/204",
+		"LIFETIME_XRAY_START_PORT": "30000",
+		"FOREIGN_SUBSCRIPTION_URL": "https://a.example.invalid/sub,https://b.example.invalid/sub",
+		"FOREIGN_PROD":             "other",
+		"FOREIGN_HWID":             "a.example.invalid=hwid1",
+	}))
+	ignored, err := FixProbeSettings(&cli)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cli.Lifetime.CheckInterval != clean.Lifetime.CheckInterval || cli.Lifetime.CheckURL != clean.Lifetime.CheckURL ||
+		cli.Foreign.Prod != clean.Foreign.Prod {
+		t.Errorf("Lifetime %+v, Foreign.Prod %q; ждали как в образе: %+v, %q",
+			cli.Lifetime, cli.Foreign.Prod, clean.Lifetime, clean.Foreign.Prod)
+	}
+	if !cli.Lifetime.Enabled || cli.Lifetime.StartPort != 30000 || len(cli.Foreign.URLs) != 2 ||
+		!reflect.DeepEqual(cli.Foreign.HWID, []string{"a.example.invalid=hwid1"}) {
+		t.Errorf("своё у точки потеряно: Lifetime %+v, Foreign %+v", cli.Lifetime, cli.Foreign)
+	}
+	sort.Strings(ignored)
+	if want := []string{"FOREIGN_PROD", "LIFETIME_CHECK_INTERVAL", "LIFETIME_CHECK_URL"}; !reflect.DeepEqual(ignored, want) {
+		t.Errorf("проигнорированы %q, ждали %q", ignored, want)
+	}
+}
+
 // Ловит: фиксация задела обычный xray-checker (без REPORT_URL) — там env должен работать как в апстриме.
 func TestProbeSettingsFromEnvWithoutReport(t *testing.T) {
 	cli := parseEnv(t, oldProbeEnv)
@@ -72,5 +110,15 @@ func TestProbeSettingsFromEnvWithoutReport(t *testing.T) {
 	}
 	if cli.Proxy.DownloadMinSize != 51200 || cli.Proxy.CheckMethod != "ip" || len(cli.Proxy.PingUrl) != 0 {
 		t.Errorf("без REPORT_URL env не подействовал: %+v", cli.Proxy)
+	}
+}
+
+// Ловит: строка в логе «что читается из env» расходится с keepFromEnv — точка думает, что её LIFETIME_ENABLED
+// игнорируется (или наоборот).
+func TestKeptEnvMatchesKeepFromEnv(t *testing.T) {
+	got := strings.Join(KeptEnv(), ",")
+	want := "SUBSCRIPTION_URL,LIFETIME_ENABLED,LIFETIME_XRAY_START_PORT,FOREIGN_SUBSCRIPTION_URL,FOREIGN_HWID"
+	if got != want {
+		t.Fatalf("KeptEnv = %s, want %s", got, want)
 	}
 }

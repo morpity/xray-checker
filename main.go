@@ -33,7 +33,7 @@ func main() {
 
 	logger.Startup("Xray Checker %s", version)
 	if len(config.IgnoredEnv) > 0 {
-		logger.Warn("Ignoring %s: NPVPN probe check settings are fixed in the image (only SUBSCRIPTION_URL, REPORT_URL, REPORT_TOKEN, PROBE_SLUG are read) — remove them from probe.env", strings.Join(config.IgnoredEnv, ", "))
+		logger.Warn("Ignoring %s: NPVPN probe check settings are fixed in the image (read from env: REPORT_*, PROBE_*, %s) — remove them from probe.env", strings.Join(config.IgnoredEnv, ", "), strings.Join(config.KeptEnv(), ", "))
 	}
 	if logLevel == logger.LevelNone {
 		logger.Startup("Log level: none (silent mode)")
@@ -104,6 +104,9 @@ func main() {
 		time.Second*time.Duration(config.CLIConfig.Proxy.PingTimeout),
 	)
 	proxyChecker.SetTelegramDC(config.CLIConfig.Proxy.TelegramDcUrl)
+	proxyChecker.SetIPCheckFallback(config.CLIConfig.Proxy.IpCheckFallbackUrl)
+	proxyChecker.SetLTE(config.CLIConfig.Proxy.LTEMatch, config.CLIConfig.Proxy.LTEEveryRuns,
+		config.CLIConfig.Proxy.LTEHeavyEvery, config.CLIConfig.Proxy.LTESiteMatch, config.CLIConfig.Proxy.LTESiteMinSize)
 
 	// The collector renders metrics from the checker's current proxy snapshot on
 	// each scrape, so custom metricsLabels (#124) can change across subscription
@@ -156,6 +159,13 @@ func main() {
 			if err := reporter.SendReport(proxyChecker, version); err != nil {
 				logger.Error("Report failed: %v", err)
 			}
+			// жизнь своих конфигов (Xray Config Lifetime) — по этому же проходу, после основного отчёта:
+			// ingest по нему решает, рабочая ли точка
+			if config.CLIConfig.Lifetime.Enabled {
+				if err := reporter.SendOwnLifetimeReport(proxyChecker, version); err != nil {
+					logger.Error("Own lifetime report failed: %v", err)
+				}
+			}
 		}
 
 		if config.CLIConfig.Metrics.PushURL != "" {
@@ -189,6 +199,9 @@ func main() {
 		runCheckIteration()
 	})
 	checkScheduler.StartAsync()
+
+	// чужие подписки (FOREIGN_SUBSCRIPTION_URL): свой xray и своё расписание, отчёт в FOREIGN_PROD
+	startLifetime(version)
 
 	mux, err := web.NewPrefixServeMux(config.CLIConfig.Metrics.BasePath)
 	if err != nil {
