@@ -1,19 +1,30 @@
 package checker
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"xray-checker/logger"
 	"xray-checker/metrics"
 	"xray-checker/models"
 )
+
+// Прямых проверок (censorURL) за проход: интернет пробы от хоста не зависит,
+// поэтому не на каждый хост, а на первые directChecksPerRun проверяемых.
+// Для правила «открылось большинство» нечётное число без ничьих.
+const directChecksPerRun = 5
 
 type ProxyChecker struct {
 	proxies          []*models.ProxyConfig
@@ -25,11 +36,17 @@ type ProxyChecker struct {
 	ipInitialized    bool
 	ipCheckTimeout   int
 	genMethodURL     string
-	downloadURL      string
+	downloadURL      []string
 	downloadTimeout  int
 	downloadMinSize  int64
+	censorURL        []string      // адреса прямой проверки с пробы, без прокси
+	censorMinSize    int64         // порог прямой проверки, байт
+	pingURL          []string      // пинг через хост как в INCY (checkByPing), каждый адрес отдельно; пусто — без пинга
+	pingTimeout      time.Duration // сколько ждать ответа на пинг
+	telegramDC       string        // дата-центр Telegram (checkByTelegramDC); пусто — без проверки
 	checkMethod      string
-	checkConcurrency int // max proxies checked in parallel per cycle; 0 = unlimited
+	checkConcurrency int          // max proxies checked in parallel per cycle; 0 = unlimited
+	directLeft       atomic.Int64 // сколько прямых проверок ещё осталось в этом проходе
 	mu               sync.RWMutex
 }
 
@@ -41,9 +58,23 @@ type proxyResult struct {
 	status    bool
 	latency   time.Duration
 	lastCheck time.Time
+	checks    []DownloadCheck // по одной на каждый адрес скачивания; nil для методов ip/status
+	exitIP    string          // IP выхода в интернет через хост (у каскада — выходная нода); пусто — не узнали
 }
 
-func NewProxyChecker(proxies []*models.ProxyConfig, startPort int, ipCheckURL string, ipCheckTimeout int, genMethodURL string, downloadURL string, downloadTimeout int, downloadMinSize int64, checkMethod string, checkConcurrency int) *ProxyChecker {
+// DownloadCheck — результат скачивания одного адреса: через прокси (xray)
+// или напрямую с пробы.
+type DownloadCheck struct {
+	URL     string        // что скачивали
+	Via     string        // "xray" — через прокси, "direct" — напрямую с пробы
+	Success bool          // получено не меньше minSize байт (свой порог у xray и у direct)
+	Bytes   int64         // сколько байт пришло до успеха, ошибки или таймаута
+	TTFB    time.Duration // время до первого байта ответа
+	Total   time.Duration // время до остановки скачивания
+	Error   string        // пусто, если ошибки не было
+}
+
+func NewProxyChecker(proxies []*models.ProxyConfig, startPort int, ipCheckURL string, ipCheckTimeout int, genMethodURL string, downloadURL []string, downloadTimeout int, downloadMinSize int64, censorURL []string, censorMinSize int64, checkMethod string, checkConcurrency int) *ProxyChecker {
 	return &ProxyChecker{
 		proxies:   proxies,
 		startPort: startPort,
@@ -56,30 +87,72 @@ func NewProxyChecker(proxies []*models.ProxyConfig, startPort int, ipCheckURL st
 		downloadURL:      downloadURL,
 		downloadTimeout:  downloadTimeout,
 		downloadMinSize:  downloadMinSize,
+		censorURL:        censorURL,
+		censorMinSize:    censorMinSize,
 		checkMethod:      checkMethod,
 		checkConcurrency: checkConcurrency,
 	}
 }
 
-func (pc *ProxyChecker) GetCurrentIP() (string, error) {
-	if pc.ipInitialized && pc.currentIP != "" {
-		return pc.currentIP, nil
+// SetPing включает пинг через каждый хост (checkByPing) в методе download:
+// хост online, только если пинг ответил не позже timeout. Пустой url — без пинга.
+func (pc *ProxyChecker) SetPing(urls []string, timeout time.Duration) {
+	pc.pingURL = nil
+	for _, u := range urls {
+		if u = strings.TrimSpace(u); u != "" { // PROXY_PING_URL="" — пинг выключен
+			pc.pingURL = append(pc.pingURL, u)
+		}
 	}
+	pc.pingTimeout = timeout
+}
 
-	resp, err := pc.httpClient.Get(pc.ipCheck)
+// SetTelegramDC включает проверку Telegram как в приложении (checkByTelegramDC): тайм-аут
+// и 2 из 3 попыток — как у пинга. Пустой url — без проверки.
+func (pc *ProxyChecker) SetTelegramDC(url string) {
+	pc.telegramDC = strings.TrimSpace(url)
+}
+
+// GetCurrentIP — публичный IP пробы, узнанный в начале текущего прохода.
+// До первого прохода узнаёт его сам.
+func (pc *ProxyChecker) GetCurrentIP() (string, error) {
+	pc.mu.RLock()
+	ip, ok := pc.currentIP, pc.ipInitialized
+	pc.mu.RUnlock()
+	if ok && ip != "" {
+		return ip, nil
+	}
+	return pc.RefreshCurrentIP()
+}
+
+// RefreshCurrentIP узнаёт публичный IP пробы заново, напрямую — так же, как ходят
+// прямые проверки (без прокси из переменных окружения). Вызывается в начале каждого
+// прохода: IP в отчёте — тот, с которого шли проверки. Если на машине включат VPN,
+// IP (и AS на дашборде) сменится на следующем проходе.
+func (pc *ProxyChecker) RefreshCurrentIP() (string, error) {
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+		Timeout:   pc.httpClient.Timeout,
+	}
+	resp, err := client.Get(pc.ipCheck)
 	if err != nil {
 		return "", fmt.Errorf("error getting current IP: %v", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("error getting current IP: HTTP status %d", resp.StatusCode)
+	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return "", fmt.Errorf("error reading response: %v", err)
 	}
 
-	pc.currentIP = string(body)
+	ip := strings.TrimSpace(string(body))
+	pc.mu.Lock()
+	pc.currentIP = ip
 	pc.ipInitialized = true
-	return pc.currentIP, nil
+	pc.mu.Unlock()
+	return ip, nil
 }
 
 func (pc *ProxyChecker) CheckProxy(proxy *models.ProxyConfig) {
@@ -116,16 +189,18 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 
 	metricKey := proxyMetricKey(proxy)
 
-	storeResult := func(status bool, latency time.Duration) {
+	storeResult := func(status bool, latency time.Duration, checks []DownloadCheck, exitIP string) {
 		pc.results.Store(metricKey, proxyResult{
 			status:    status,
 			latency:   latency,
 			lastCheck: time.Now(),
+			checks:    checks,
+			exitIP:    exitIP,
 		})
 	}
 
 	setFailed := func() {
-		storeResult(false, 0)
+		storeResult(false, 0, nil, "")
 	}
 
 	proxyURL := fmt.Sprintf("socks5://127.0.0.1:%d", pc.startPort+proxy.Index)
@@ -155,7 +230,87 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 	} else if pc.checkMethod == "status" {
 		checkSuccess, logMessage, latency, checkErr = pc.checkByGen(client)
 	} else if pc.checkMethod == "download" {
-		checkSuccess, logMessage, latency, checkErr = pc.checkByDownload(client)
+		if len(pc.downloadURL) == 0 {
+			logger.Error("%s | download URL not configured", proxy.Name)
+			setFailed()
+			return
+		}
+
+		// Свои адреса напрямую с пробы, без прокси (censorURL): есть ли интернет у самой
+		// пробы в тот же момент. Идут параллельно с проверками через xray.
+		// Как браузер: отпечаток TLS и заголовки Chrome (browser.go); каждая проверка с нового соединения.
+		// Не у каждого хоста: только пока не кончились directChecksPerRun на этот проход.
+		var direct []DownloadCheck
+		var wg sync.WaitGroup
+		if pc.directLeft.Add(-1) >= 0 {
+			directClient := &http.Client{
+				Transport: newBrowserTransport(),
+			}
+			direct = make([]DownloadCheck, len(pc.censorURL))
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i, u := range pc.censorURL {
+					direct[i] = pc.checkByDownload(directClient, u, pc.censorMinSize)
+					direct[i].Via = "direct"
+				}
+			}()
+		}
+
+		var checks []DownloadCheck
+		failed := 0
+		for _, u := range pc.downloadURL {
+			c := pc.checkByDownload(client, u, pc.downloadMinSize)
+			c.Via = "xray"
+			checks = append(checks, c)
+			if !c.Success {
+				failed++
+			}
+		}
+		// Пинг после сайтов и в конце списка: задержка хоста ниже — по-прежнему TTFB первого сайта.
+		// Каждый адрес пинга — отдельная проверка.
+		for _, u := range pc.pingURL {
+			c := checkByPingMajority(client, u, pc.pingTimeout)
+			c.Via = "xray"
+			checks = append(checks, c)
+			if !c.Success {
+				failed++
+			}
+		}
+		if pc.telegramDC != "" {
+			c := majority(func() DownloadCheck { return checkByTelegramDC(client, pc.telegramDC, pc.pingTimeout) })
+			c.Via = "xray"
+			checks = append(checks, c)
+			if !c.Success {
+				failed++
+			}
+		}
+		// IP выхода в интернет через хост (у каскада — выходная нода). Не узнали (хост лежит,
+		// вместо IP пришло что-то другое) — пусто: прошлый IP не повторяем, иначе он затрёт свежий,
+		// узнанный другой точкой. Последний известный хранит ingest (xray_host_exits).
+		exitIP, _, err := pc.exitIP(client)
+		if err != nil || net.ParseIP(exitIP) == nil {
+			exitIP = ""
+		}
+		wg.Wait()
+		checks = append(checks, direct...)
+
+		for _, x := range checks {
+			if x.Success {
+				logger.Result("%s | %s | %s | Success | %d bytes | TTFB: %s | Total: %s", proxy.Name, x.Via, x.URL, x.Bytes, x.TTFB, x.Total)
+			} else {
+				logger.Error("%s | %s | %s | Failed | %d bytes | TTFB: %s | Total: %s | %s", proxy.Name, x.Via, x.URL, x.Bytes, x.TTFB, x.Total, x.Error)
+			}
+		}
+
+		// С этой пробы хост online, только если через xray скачались все адреса
+		// и прошёл пинг (если включён); что не прошло — в checks. Это единственное место правила:
+		// дашборды и алерты берут online как есть.
+		// TODO: возможно, лучше перенести правило в БД ext-grafana (VIEW поверх
+		// xray_probe_checks): тогда для его смены не придётся обновлять каждую пробу.
+		// Задержка — как раньше: TTFB первого адреса.
+		storeResult(failed == 0, checks[0].TTFB, checks, exitIP)
+		return
 	} else {
 		logger.Error("Invalid check method: %s", pc.checkMethod)
 		return
@@ -173,14 +328,27 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 		setFailed()
 	} else {
 		logger.Result("%s | Success | %s | Latency: %s", proxy.Name, logMessage, latency)
-		storeResult(true, latency)
+		storeResult(true, latency, nil, "")
 	}
 }
 
 func (pc *ProxyChecker) checkByIP(client *http.Client) (bool, string, time.Duration, error) {
+	proxyIP, ttfb, err := pc.exitIP(client)
+	if err != nil {
+		return false, "", ttfb, err
+	}
+
+	logMessage := fmt.Sprintf("Source IP: %s | Proxy IP: %s", pc.currentIP, proxyIP)
+	return proxyIP != pc.currentIP, logMessage, ttfb, nil
+}
+
+// exitIP — IP, с которого трафик через хост выходит в интернет (у каскада — выходная нода):
+// спрашивает PROXY_IP_CHECK_URL через туннель. Возвращает тело ответа без пробелов и перевода строки — так же,
+// как RefreshCurrentIP свой IP: иначе "1.1.1.1\n" != "1.1.1.1" и метод ip считает туннель рабочим — и время до первого байта.
+func (pc *ProxyChecker) exitIP(client *http.Client) (string, time.Duration, error) {
 	req, err := http.NewRequest("GET", pc.ipCheck, nil)
 	if err != nil {
-		return false, "", 0, err
+		return "", 0, err
 	}
 
 	var ttfb time.Duration
@@ -194,18 +362,16 @@ func (pc *ProxyChecker) checkByIP(client *http.Client) (bool, string, time.Durat
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, "", 0, err
+		return "", 0, err
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return false, "", ttfb, err
+		return "", ttfb, err
 	}
 
-	proxyIP := string(body)
-	logMessage := fmt.Sprintf("Source IP: %s | Proxy IP: %s", pc.currentIP, proxyIP)
-	return proxyIP != pc.currentIP, logMessage, ttfb, nil
+	return strings.TrimSpace(string(body)), ttfb, nil
 }
 
 func (pc *ProxyChecker) checkByGen(client *http.Client) (bool, string, time.Duration, error) {
@@ -233,14 +399,18 @@ func (pc *ProxyChecker) checkByGen(client *http.Client) (bool, string, time.Dura
 	return resp.StatusCode >= 200 && resp.StatusCode < 300, logMessage, ttfb, nil
 }
 
-func (pc *ProxyChecker) checkByDownload(client *http.Client) (bool, string, time.Duration, error) {
-	if pc.downloadURL == "" {
-		return false, "Download URL not configured", 0, fmt.Errorf("download URL not configured")
+func (pc *ProxyChecker) checkByDownload(client *http.Client, targetURL string, minSize int64) DownloadCheck {
+	check := DownloadCheck{URL: targetURL}
+
+	if targetURL == "" {
+		check.Error = "download URL not configured"
+		return check
 	}
 
-	req, err := http.NewRequest("GET", pc.downloadURL, nil)
+	req, err := http.NewRequest("GET", targetURL, nil)
 	if err != nil {
-		return false, "", 0, err
+		check.Error = err.Error()
+		return check
 	}
 
 	var ttfb time.Duration
@@ -259,12 +429,18 @@ func (pc *ProxyChecker) checkByDownload(client *http.Client) (bool, string, time
 
 	resp, err := downloadClient.Do(req)
 	if err != nil {
-		return false, "", 0, err
+		check.TTFB = ttfb
+		check.Total = time.Since(start)
+		check.Error = err.Error()
+		return check
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return false, fmt.Sprintf("HTTP status: %d", resp.StatusCode), ttfb, nil
+		check.TTFB = ttfb
+		check.Total = time.Since(start)
+		check.Error = fmt.Sprintf("HTTP status: %d", resp.StatusCode)
+		return check
 	}
 
 	totalBytes := int64(0)
@@ -276,7 +452,7 @@ func (pc *ProxyChecker) checkByDownload(client *http.Client) (bool, string, time
 			totalBytes += int64(n)
 		}
 
-		if totalBytes >= pc.downloadMinSize {
+		if totalBytes >= minSize {
 			break
 		}
 
@@ -284,14 +460,150 @@ func (pc *ProxyChecker) checkByDownload(client *http.Client) (bool, string, time
 			break
 		}
 		if err != nil {
-			return false, fmt.Sprintf("Download error after %d bytes: %v", totalBytes, err), ttfb, nil
+			check.Error = fmt.Sprintf("download error after %d bytes: %v", totalBytes, err)
+			break
 		}
 	}
 
-	success := totalBytes >= pc.downloadMinSize
-	logMessage := fmt.Sprintf("Downloaded: %d bytes (min: %d)", totalBytes, pc.downloadMinSize)
+	check.TTFB = ttfb
+	check.Total = time.Since(start)
+	check.Bytes = totalBytes
+	check.Success = totalBytes >= minSize
+	return check
+}
 
-	return success, logMessage, ttfb, nil
+// checkByPing — пинг через прокси, как «INCY Ping» в клиенте INCY: один GET без
+// перенаправлений, успех — ответ 200–399 не позже timeout. Сайты через хост могут
+// скачиваться, но если ответа приходится ждать дольше timeout, клиентом через хост
+// пользоваться нельзя. Тело не читаем: важно только, как быстро пришёл ответ.
+// Пинг за проход — до pingAttempts попыток подряд (каждая — новое соединение, keep-alive выключен),
+// успех — если прошли pingNeed. Одна попытка — лотерея: у хоста с хвостом задержек (обычно 1–2 с,
+// иногда дольше тайм-аута) тестеры из одной сети получали разный ответ. С 2 из 3 случайный
+// провал прохода редок, а хост, который не отвечает чаще, чем отвечает, проваливает почти всегда.
+const (
+	pingAttempts = 3
+	pingNeed     = 2
+)
+
+// checkByPingMajority — пинг 2 из 3: попытки идут, пока исход не ясен (2 удачных или 2 проваленных).
+// В отчёт — одна проверка: при успехе время удачной попытки, при провале — последней, с ошибкой
+// и счётом попыток.
+func checkByPingMajority(client *http.Client, targetURL string, timeout time.Duration) DownloadCheck {
+	return majority(func() DownloadCheck { return checkByPing(client, targetURL, timeout) })
+}
+
+// majority — 2 из 3 для любой короткой проверки (пинг, дата-центр Telegram).
+func majority(once func() DownloadCheck) DownloadCheck {
+	var ok, failed int
+	var good, last DownloadCheck
+	for i := 0; i < pingAttempts && ok < pingNeed && failed <= pingAttempts-pingNeed; i++ {
+		last = once()
+		if last.Success {
+			ok++
+			good = last
+		} else {
+			failed++
+		}
+	}
+	if ok >= pingNeed {
+		return good
+	}
+	last.Error = fmt.Sprintf("attempts %d/%d ok: %s", ok, ok+failed, last.Error)
+	return last
+}
+
+func checkByPing(client *http.Client, targetURL string, timeout time.Duration) DownloadCheck {
+	check := DownloadCheck{URL: targetURL}
+
+	req, err := http.NewRequest("GET", targetURL, nil)
+	if err != nil {
+		check.Error = err.Error()
+		return check
+	}
+
+	var ttfb time.Duration
+	start := time.Now()
+	trace := &httptrace.ClientTrace{
+		GotFirstResponseByte: func() {
+			ttfb = time.Since(start)
+		},
+	}
+	req = req.WithContext(httptrace.WithClientTrace(context.Background(), trace))
+
+	pingClient := &http.Client{
+		Transport: client.Transport,
+		Timeout:   timeout,
+		// Как INCY: по перенаправлению не идём, ответ 3xx — уже ответ.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	resp, err := pingClient.Do(req)
+	check.TTFB = ttfb
+	check.Total = time.Since(start)
+	if err != nil {
+		check.Error = err.Error()
+		return check
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 400 {
+		check.Error = fmt.Sprintf("HTTP status: %d", resp.StatusCode)
+		return check
+	}
+	check.Success = true
+	return check
+}
+
+// checkByTelegramDC — Telegram так, как его открывает приложение: первое сообщение входа MTProto
+// (req_pq_multi) на дата-центр, успех — ответ resPQ с нашим nonce (так ответит только сервер
+// Telegram). Сайт telegram.org и api.telegram.org (сервер ботов) приложение не использует:
+// 12-12 через [LTE] #1 они отвечали дольше 3 с, а Telegram у пользователя работал.
+// Транспорт — HTTP: POST /api. Часть URL после # — метка для отчёта (дашборд узнаёт Telegram
+// по слову telegram), на сервер не уходит.
+func checkByTelegramDC(client *http.Client, targetURL string, timeout time.Duration) DownloadCheck {
+	check := DownloadCheck{URL: targetURL}
+
+	nonce := make([]byte, 16)
+	rand.Read(nonce)
+	// auth_key_id = 0 (8 байт) | message_id = unixtime<<32 (8) | длина сообщения = 20 (4) |
+	// req_pq_multi (4) | nonce (16)
+	body := make([]byte, 40)
+	binary.LittleEndian.PutUint64(body[8:], uint64(time.Now().Unix())<<32)
+	binary.LittleEndian.PutUint32(body[16:], 20)
+	binary.LittleEndian.PutUint32(body[20:], 0xbe7e8ef1)
+	copy(body[24:], nonce)
+
+	req, err := http.NewRequest("POST", targetURL, bytes.NewReader(body))
+	if err != nil {
+		check.Error = err.Error()
+		return check
+	}
+	start := time.Now()
+	resp, err := (&http.Client{Transport: client.Transport, Timeout: timeout}).Do(req)
+	check.TTFB = time.Since(start)
+	if err != nil {
+		check.Total = check.TTFB
+		check.Error = err.Error()
+		return check
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	check.Total = time.Since(start)
+	check.Bytes = int64(len(data))
+
+	switch {
+	case err != nil:
+		check.Error = err.Error()
+	case resp.StatusCode != http.StatusOK:
+		check.Error = fmt.Sprintf("HTTP status: %d", resp.StatusCode)
+	case len(data) < 40 || binary.LittleEndian.Uint32(data[20:]) != 0x05162463 || !bytes.Equal(data[24:40], nonce):
+		check.Error = fmt.Sprintf("no resPQ with our nonce (%d bytes)", len(data))
+	default:
+		check.Success = true
+	}
+	return check
 }
 
 // UpdateProxies swaps in a new proxy set. Metrics are rendered from the current
@@ -366,9 +678,16 @@ func (pc *ProxyChecker) MetricsSnapshot() []metrics.ProxyMetric {
 }
 
 func (pc *ProxyChecker) CheckAllProxies() {
-	if _, err := pc.GetCurrentIP(); err != nil {
+	if _, err := pc.RefreshCurrentIP(); err != nil {
 		logger.Warn("Error getting current IP: %v", err)
-		return
+		// Методу ip без своего IP сравнивать не с чем. Остальным IP нужен только
+		// для отчёта: проверки идут, а в отчёт не уходит старый IP.
+		if pc.checkMethod == "ip" {
+			return
+		}
+		pc.mu.Lock()
+		pc.currentIP = ""
+		pc.mu.Unlock()
 	}
 
 	pc.mu.RLock()
@@ -376,6 +695,7 @@ func (pc *ProxyChecker) CheckAllProxies() {
 	copy(proxiesToCheck, pc.proxies)
 	pc.mu.RUnlock()
 
+	pc.directLeft.Store(directChecksPerRun)
 	runBoundedChecks(proxiesToCheck, pc.checkConcurrency, pc.checkProxyInternal)
 }
 
@@ -444,6 +764,64 @@ func (pc *ProxyChecker) GetProxyResultByStableID(stableID string) (bool, time.Du
 		lastCheck = r.lastCheck.Unix()
 	}
 	return r.status, r.latency, lastCheck, true
+}
+
+// GetDownloadChecksByStableID возвращает проверки скачиванием по каждому адресу
+// из последнего результата прокси с данным stable_id. nil — прокси неизвестен,
+// ещё не проверялся или проверялся методом ip/status.
+func (pc *ProxyChecker) GetDownloadChecksByStableID(stableID string) []DownloadCheck {
+	pc.mu.RLock()
+	var metricKey proxyMetricLabels
+	found := false
+	for _, proxy := range pc.proxies {
+		if proxy.StableID == "" {
+			proxy.StableID = proxy.GenerateStableID()
+		}
+		if proxy.StableID == stableID {
+			metricKey = proxyMetricKey(proxy)
+			found = true
+			break
+		}
+	}
+	pc.mu.RUnlock()
+
+	if !found {
+		return nil
+	}
+
+	v, ok := pc.results.Load(metricKey)
+	if !ok {
+		return nil
+	}
+	return v.(proxyResult).checks
+}
+
+// GetExitIPByStableID — IP выхода в интернет через хост из последнего результата
+// (у каскада — выходная нода); пусто — не узнали или метод не download.
+func (pc *ProxyChecker) GetExitIPByStableID(stableID string) string {
+	pc.mu.RLock()
+	var metricKey proxyMetricLabels
+	found := false
+	for _, proxy := range pc.proxies {
+		if proxy.StableID == "" {
+			proxy.StableID = proxy.GenerateStableID()
+		}
+		if proxy.StableID == stableID {
+			metricKey = proxyMetricKey(proxy)
+			found = true
+			break
+		}
+	}
+	pc.mu.RUnlock()
+
+	if !found {
+		return ""
+	}
+	v, ok := pc.results.Load(metricKey)
+	if !ok {
+		return ""
+	}
+	return v.(proxyResult).exitIP
 }
 
 func (pc *ProxyChecker) GetProxyByStableID(stableID string) (*models.ProxyConfig, bool) {

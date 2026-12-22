@@ -32,6 +32,9 @@ func main() {
 	logger.SetLevel(logLevel)
 
 	logger.Startup("Xray Checker %s", version)
+	if len(config.IgnoredEnv) > 0 {
+		logger.Warn("Ignoring %s: NPVPN probe check settings are fixed in the image (only SUBSCRIPTION_URL, REPORT_URL, REPORT_TOKEN, PROBE_SLUG are read) — remove them from probe.env", strings.Join(config.IgnoredEnv, ", "))
+	}
 	if logLevel == logger.LevelNone {
 		logger.Startup("Log level: none (silent mode)")
 	}
@@ -88,12 +91,19 @@ func main() {
 		config.CLIConfig.Proxy.IpCheckUrl,
 		config.CLIConfig.Proxy.Timeout,
 		config.CLIConfig.Proxy.StatusCheckUrl,
-		config.CLIConfig.Proxy.DownloadUrl,
+		config.CLIConfig.Proxy.DownloadUrlTarget,
 		config.CLIConfig.Proxy.DownloadTimeout,
 		config.CLIConfig.Proxy.DownloadMinSize,
+		config.CLIConfig.Proxy.DownloadUrlCensor,
+		config.CLIConfig.Proxy.DownloadCensorMinSize,
 		config.CLIConfig.Proxy.CheckMethod,
 		config.CLIConfig.Proxy.CheckConcurrency,
 	)
+	proxyChecker.SetPing(
+		config.CLIConfig.Proxy.PingUrl,
+		time.Second*time.Duration(config.CLIConfig.Proxy.PingTimeout),
+	)
+	proxyChecker.SetTelegramDC(config.CLIConfig.Proxy.TelegramDcUrl)
 
 	// The collector renders metrics from the checker's current proxy snapshot on
 	// each scrape, so custom metricsLabels (#124) can change across subscription
