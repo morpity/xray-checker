@@ -94,6 +94,10 @@ func TestDefaultsAreWorkingProbeSettings(t *testing.T) {
 		t.Errorf("по умолчанию: method=%s interval=%d timeout=%d min=%d censorMin=%d resolve=%v json=%v",
 			p.CheckMethod, p.CheckInterval, p.DownloadTimeout, p.DownloadMinSize, p.DownloadCensorMinSize, p.ResolveDomains, cli.Subscription.JSONFormat)
 	}
+	// Ловит: LTE (дорогой трафик) снова проверяется чаще, чем раз в 30 минут, или качает чаще раза в час
+	if check, heavy := p.LTEEveryRuns*p.CheckInterval, p.LTEEveryRuns*p.LTEHeavyEvery*p.CheckInterval; p.LTEMatch != "[LTE]" || check != 30*60 || heavy != 60*60 {
+		t.Errorf("LTE %q: проверка раз в %d с, скачивание раз в %d с, ждали 1800 и 3600", p.LTEMatch, check, heavy)
+	}
 }
 
 // Ловит: возврат обязательного PROBE_REGION — без него новая точка не запустится,

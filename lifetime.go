@@ -53,7 +53,7 @@ type lifetimeSource struct {
 }
 
 // startLifetime запускает проход Lifetime фоном. LIFETIME_ENABLED=false — ничего не делает.
-func startLifetime(version string) {
+func startLifetime(version string, unfit func() bool) {
 	if !config.CLIConfig.Lifetime.Enabled {
 		return
 	}
@@ -75,6 +75,7 @@ func startLifetime(version string) {
 		last:      map[string][]*models.ProxyConfig{},
 		turn:      map[string]int{},
 		resolve:   resolveV4,
+		unfit:     unfit,
 	}
 	l.runner = xray.NewRunner(lifetimeConfigFile)
 	l.checker = checker.NewProxyChecker(
@@ -118,9 +119,14 @@ type lifetime struct {
 	skipped   []string                         // подписки прохода: не отдались и подменить нечем
 	turn      map[string]int                   // домен -> номер прохода: какой его IP брать
 	resolve   func(string) []string            // домен -> его IPv4 (тесты подменяют)
+	unfit     func() bool                      // точка негодная (checker/fit.go): ingest такой проход не считает
 }
 
 func (l *lifetime) iteration() {
+	if l.unfit != nil && l.unfit() {
+		logger.Warn("Lifetime, check skipped: probe is unfit")
+		return
+	}
 	if err := l.refresh(); err != nil {
 		logger.Error("Lifetime, check skipped: %v", err)
 		return

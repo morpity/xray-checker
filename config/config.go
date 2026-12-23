@@ -47,9 +47,10 @@ type CLI struct {
 		DownloadUrlTarget  []string `name:"proxy-download-url" help:"URL for file download checking, used by check-method=download" default:"https://speed.cloudflare.com/__down?bytes=100000,https://www.youtube.com/" env:"PROXY_DOWNLOAD_URL"`
 		DownloadTimeout    int      `name:"proxy-download-timeout" help:"Timeout for download checking in seconds" default:"12" env:"PROXY_DOWNLOAD_TIMEOUT"`
 		DownloadMinSize    int64    `name:"proxy-download-min-size" help:"Minimum bytes to download for successful check" default:"35000" env:"PROXY_DOWNLOAD_MIN_SIZE"`
-		// LTE: дорогой трафик — проверять реже и легче (checker.lteMode). Пустой PROXY_LTE_MATCH — как все.
+		// LTE: дорогой трафик — проверять реже и легче (checker.lteMode): раз в 30 минут, скачивание раз в час (проход — 2 минуты).
+		// Проверка с точки на обычном интернете показывает лишь, что хост жив, а не что он обходит блокировку LTE. Пустой PROXY_LTE_MATCH — как все.
 		LTEMatch              string   `name:"proxy-lte-match" help:"Хосты с этим в имени проверяются реже и легче" default:"[LTE]" env:"PROXY_LTE_MATCH"`
-		LTEEveryRuns          int      `name:"proxy-lte-every-runs" help:"LTE online: проверка раз в столько проходов" default:"3" env:"PROXY_LTE_EVERY_RUNS"`
+		LTEEveryRuns          int      `name:"proxy-lte-every-runs" help:"LTE online: проверка раз в столько проходов" default:"15" env:"PROXY_LTE_EVERY_RUNS"`
 		LTEHeavyEvery         int      `name:"proxy-lte-heavy-every" help:"LTE online: скачивание сайтов раз в столько проверок" default:"2" env:"PROXY_LTE_HEAVY_EVERY"`
 		LTESiteMatch          string   `name:"proxy-lte-site-match" help:"LTE: адреса с этим — с меньшим порогом" default:"youtube.com" env:"PROXY_LTE_SITE_MATCH"`
 		LTESiteMinSize        int64    `name:"proxy-lte-site-min-size" help:"LTE: порог для них, байт" default:"20000" env:"PROXY_LTE_SITE_MIN_SIZE"`

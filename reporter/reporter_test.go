@@ -11,6 +11,7 @@ import (
 	"xray-checker/checker"
 	"xray-checker/config"
 	"xray-checker/models"
+	"xray-checker/subscription"
 )
 
 func keys(m map[string]any) string {
@@ -124,5 +125,36 @@ func TestPayloadMatchesIngestContract(t *testing.T) {
 	}
 	if direct["via"] != "direct" || direct["success"] != true || direct["bytes"].(float64) < 50 {
 		t.Errorf("check direct: %v", direct)
+	}
+}
+
+// Ловит: точка узнала про IPv6, а в отчёте этого нет — в таблице точек колонка «IPv6» пустая;
+// не узнавала — шлёт «нет» вместо пусто.
+func TestPayloadIPv6(t *testing.T) {
+	old := config.CLIConfig
+	t.Cleanup(func() { config.CLIConfig = old })
+	config.CLIConfig.Report.Slug = "p"
+	ip := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("1.2.3.4")) }))
+	defer ip.Close()
+	pc := checker.NewProxyChecker(nil, 1, ip.URL, 5, "", nil, 5, 50, nil, 50, "download", 0)
+
+	sent := func() any {
+		payload, err := buildPayload(pc, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(payload)
+		var got map[string]any
+		json.Unmarshal(raw, &got)
+		return got["ipv6"]
+	}
+	if v := sent(); v != nil {
+		t.Errorf("IPv6 не узнавали, а в отчёте %v", v)
+	}
+	if _, err := subscription.ResolveDomainsForConfigs(nil); err != nil { // узнаёт IPv6 этой машины
+		t.Fatal(err)
+	}
+	if v, ok := sent().(bool); !ok || v != *subscription.HasIPv6() {
+		t.Errorf("ipv6 в отчёте %v, ждали %v", v, *subscription.HasIPv6())
 	}
 }

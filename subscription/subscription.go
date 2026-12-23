@@ -168,48 +168,63 @@ func ReadFromSourceAsClient(source, userAgent string) ([]*models.ProxyConfig, st
 	return result.Configs, result.Name, nil
 }
 
+var lookupIP = net.LookupIP
+
+// ResolveDomainsForConfigs раскрывает домены в IP: на каждый адрес — своя проверка. IPv6-адреса — только
+// если у точки есть IPv6 (ipv6.go). Имя от этого не зависит: IPv4 — как в подписке, IPv6 — с пометкой
+// « IPv6», иначе один хост с разных точек был бы на дашборде разными строками.
 func ResolveDomainsForConfigs(configs []*models.ProxyConfig) ([]*models.ProxyConfig, error) {
+	hasIPv6 := refreshIPv6()
 	var out []*models.ProxyConfig
 	for _, cfg := range configs {
 		if ip := net.ParseIP(cfg.Server); ip != nil {
+			if ip.To4() == nil && !hasIPv6 {
+				logger.Warn("Skipping %s: IPv6 only, no IPv6 at this probe", cfg.Name)
+				continue
+			}
 			out = append(out, cfg)
 			continue
 		}
 
-		ips, err := net.LookupIP(cfg.Server)
+		ips, err := lookupIP(cfg.Server)
 		if err != nil || len(ips) == 0 {
 			logger.Warn("Failed to resolve domain %s: %v", cfg.Server, err)
 			out = append(out, cfg)
 			continue
 		}
 
-		type resolvedConfig struct {
-			config   *models.ProxyConfig
-			stableID string
-		}
-		resolved := make([]resolvedConfig, 0, len(ips))
-
+		var v4, v6 []*models.ProxyConfig
 		for _, ip := range ips {
 			clone := *cfg
 			clone.Server = ip.String()
 			clone.EntryDomain = cfg.Server // домен входа — для записей Lifetime (reporter/lifetime.go)
 			clone.StableID = clone.GenerateStableID()
-			resolved = append(resolved, resolvedConfig{
-				config:   &clone,
-				stableID: clone.StableID,
-			})
+			if ip.To4() != nil {
+				v4 = append(v4, &clone)
+			} else {
+				v6 = append(v6, &clone)
+			}
 		}
 
-		sort.Slice(resolved, func(i, j int) bool {
-			return resolved[i].stableID < resolved[j].stableID
-		})
-
-		for i, item := range resolved {
-			if len(ips) > 1 {
-				item.config.Name = fmt.Sprintf("%s #%d", cfg.Name, i+1)
-			}
-			out = append(out, item.config)
+		out = append(out, numbered(v4, cfg.Name)...)
+		if hasIPv6 {
+			out = append(out, numbered(v6, cfg.Name+" IPv6")...)
+		} else if len(v4) == 0 {
+			logger.Warn("Skipping %s: %s has IPv6 only, no IPv6 at this probe", cfg.Name, cfg.Server)
 		}
 	}
 	return out, nil
+}
+
+// numbered — имена адресам одного домена: один адрес — name, несколько — «name #1», «name #2».
+// Порядок по StableID: DNS отдаёт адреса каждый раз в разном порядке.
+func numbered(list []*models.ProxyConfig, name string) []*models.ProxyConfig {
+	sort.Slice(list, func(i, j int) bool { return list[i].StableID < list[j].StableID })
+	for i, c := range list {
+		c.Name = name
+		if len(list) > 1 {
+			c.Name = fmt.Sprintf("%s #%d", name, i+1)
+		}
+	}
+	return list
 }

@@ -58,14 +58,16 @@ type checkPayload struct {
 }
 
 type reportPayload struct {
-	Probe            probeMeta      `json:"probe"`
-	CheckedAt        time.Time      `json:"checked_at"`
-	CheckerVersion   string         `json:"checker_version,omitempty"`
-	CheckMethod      string         `json:"check_method"`
-	SubscriptionName string         `json:"subscription_name,omitempty"`
-	PublicIP         string         `json:"public_ip,omitempty"`
-	Summary          summaryPayload `json:"summary"`
-	Proxies          []proxyPayload `json:"proxies"`
+	Probe            probeMeta `json:"probe"`
+	CheckedAt        time.Time `json:"checked_at"`
+	CheckerVersion   string    `json:"checker_version,omitempty"`
+	CheckMethod      string    `json:"check_method"`
+	SubscriptionName string    `json:"subscription_name,omitempty"`
+	PublicIP         string    `json:"public_ip,omitempty"`
+	// Есть ли у точки IPv6 (subscription/ipv6.go); нет — IPv6-адреса хостов она не проверяет. nil — не узнавали
+	IPv6    *bool          `json:"ipv6,omitempty"`
+	Summary summaryPayload `json:"summary"`
+	Proxies []proxyPayload `json:"proxies"`
 }
 
 func optionalString(value string) *string {
@@ -178,6 +180,7 @@ func buildPayload(proxyChecker *checker.ProxyChecker, version string) (reportPay
 		CheckMethod:      config.CLIConfig.Proxy.CheckMethod,
 		SubscriptionName: subscriptionName,
 		PublicIP:         publicIP,
+		IPv6:             subscription.HasIPv6(),
 		Summary: summaryPayload{
 			Total:        len(proxies),
 			Online:       online,
