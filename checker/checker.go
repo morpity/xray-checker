@@ -46,10 +46,15 @@ type ProxyChecker struct {
 	pingTimeout      time.Duration // сколько ждать ответа на пинг
 	telegramDC       string        // дата-центр Telegram (checkByTelegramDC); пусто — без проверки
 	checkMethod      string
-	checkConcurrency int          // max proxies checked in parallel per cycle; 0 = unlimited
-	directLeft       atomic.Int64 // сколько прямых проверок ещё осталось в этом проходе
-	lte              lteMode      // реже и легче для дорогих хостов (LTE); пусто — выключено
-	lteRuns          sync.Map     // proxyMetricLabels -> *lteState
+	checkConcurrency int               // max proxies checked in parallel per cycle; 0 = unlimited
+	directLeft       atomic.Int64      // сколько прямых проверок ещё осталось в этом проходе
+	directReady      [][]DownloadCheck // прямые проверки сделаны до хостов (selfCheckFirst)
+	directMu         sync.Mutex
+	directDone       [][]DownloadCheck // прямые проверки, сделанные вместе с хостами
+	selfChecked      bool              // годность точки уже узнавали
+	unfit            atomic.Bool       // точка негодная (fit.go)
+	lte              lteMode           // реже и легче для дорогих хостов (LTE); пусто — выключено
+	lteRuns          sync.Map          // proxyMetricLabels -> *lteState
 	mu               sync.RWMutex
 }
 
@@ -312,28 +317,28 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 		if lte {
 			var check bool
 			if check, heavy = pc.ltePlan(metricKey, prev); !check {
+				kept := *prev
+				kept.checks = withoutDirect(prev.checks)
+				pc.results.Store(metricKey, kept)
 				return
 			}
 		}
 
 		// Свои адреса напрямую с пробы, без прокси (censorURL): есть ли интернет у самой
 		// пробы в тот же момент. Идут параллельно с проверками через xray.
-		// Как браузер: отпечаток TLS и заголовки Chrome (browser.go); каждая проверка с нового соединения.
 		// Не у каждого хоста: только пока не кончились directChecksPerRun на этот проход.
 		var direct []DownloadCheck
 		var wg sync.WaitGroup
-		if pc.directLeft.Add(-1) >= 0 {
-			directClient := &http.Client{
-				Transport: newBrowserTransport(),
-			}
-			direct = make([]DownloadCheck, len(pc.censorURL))
+		if n := pc.directLeft.Add(-1); n >= 0 && pc.directReady != nil {
+			direct = pc.directReady[n]
+		} else if n >= 0 && len(pc.censorURL) > 0 {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				for i, u := range pc.censorURL {
-					direct[i] = pc.checkByDownload(directClient, u, pc.censorMinSize)
-					direct[i].Via = "direct"
-				}
+				direct = pc.directRound()
+				pc.directMu.Lock()
+				pc.directDone = append(pc.directDone, direct)
+				pc.directMu.Unlock()
 			}()
 		}
 
@@ -807,8 +812,15 @@ func (pc *ProxyChecker) CheckAllProxies() {
 	copy(proxiesToCheck, pc.proxies)
 	pc.mu.RUnlock()
 
+	if !pc.selfCheckFirst(proxiesToCheck) {
+		return
+	}
 	pc.directLeft.Store(directChecksPerRun)
+	if pc.directReady != nil { // сделаны до хостов: столько, сколько есть
+		pc.directLeft.Store(int64(len(pc.directReady)))
+	}
 	runBoundedChecks(proxiesToCheck, pc.checkConcurrency, pc.checkProxyInternal)
+	pc.setFit(pc.directDone)
 }
 
 // CheckProxies — проверить только эти прокси (повтор непрошедших в проходе Lifetime).

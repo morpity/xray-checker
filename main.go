@@ -161,7 +161,8 @@ func main() {
 			}
 			// жизнь своих конфигов (Xray Config Lifetime) — по этому же проходу, после основного отчёта:
 			// ingest по нему решает, рабочая ли точка
-			if config.CLIConfig.Lifetime.Enabled {
+			// негодная точка хосты не проверяла — говорить о жизни конфигов нечего
+			if config.CLIConfig.Lifetime.Enabled && !proxyChecker.Unfit() {
 				if err := reporter.SendOwnLifetimeReport(proxyChecker, version); err != nil {
 					logger.Error("Own lifetime report failed: %v", err)
 				}
@@ -201,7 +202,7 @@ func main() {
 	checkScheduler.StartAsync()
 
 	// чужие подписки (FOREIGN_SUBSCRIPTION_URL): свой xray и своё расписание, отчёт в FOREIGN_PROD
-	startLifetime(version)
+	startLifetime(version, proxyChecker.Unfit)
 
 	mux, err := web.NewPrefixServeMux(config.CLIConfig.Metrics.BasePath)
 	if err != nil {
