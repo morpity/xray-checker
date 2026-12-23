@@ -95,14 +95,15 @@ func exitIP(proxyChecker *checker.ProxyChecker, stableID string) *string {
 	return &ip
 }
 
-func buildPayload(proxyChecker *checker.ProxyChecker, version string) (reportPayload, error) {
+// buildPayload — отчёт одного прода: только его хосты.
+func buildPayload(proxyChecker *checker.ProxyChecker, version, prod string) (reportPayload, error) {
 	cfg := config.CLIConfig.Report
 	slug := strings.TrimSpace(cfg.Slug)
 	if slug == "" {
 		return reportPayload{}, fmt.Errorf("PROBE_SLUG is required when REPORT_URL is set")
 	}
 
-	proxies := proxyChecker.GetProxies()
+	proxies := ofProd(proxyChecker.GetProxies(), prod)
 	proxyResults := make([]proxyPayload, 0, len(proxies))
 
 	var online, offline int
@@ -160,7 +161,10 @@ func buildPayload(proxyChecker *checker.ProxyChecker, version string) (reportPay
 		logger.Warn("Failed to get public IP for report: %v", err)
 	}
 
-	subscriptionName := subscription.GetSubscriptionName()
+	var subscriptionName string
+	if prod == "" {
+		subscriptionName = subscription.GetSubscriptionName()
+	}
 	if subscriptionName == "" {
 		names := web.CollectSubscriptionNames(proxies)
 		if len(names) > 0 {
@@ -191,18 +195,14 @@ func buildPayload(proxyChecker *checker.ProxyChecker, version string) (reportPay
 	}, nil
 }
 
-func SendReport(proxyChecker *checker.ProxyChecker, version string) error {
-	return SendReportTo(proxyChecker, version, config.CLIConfig.Report.URL)
-}
-
-// SendReportTo — отчёт проверки на заданный адрес (REPORT_URL).
-func SendReportTo(proxyChecker *checker.ProxyChecker, version string, reportURL string) error {
+// sendReportTo — отчёт о хостах прода на заданный адрес.
+func sendReportTo(proxyChecker *checker.ProxyChecker, version, reportURL, prod string) error {
 	reportURL = strings.TrimSpace(reportURL)
 	if reportURL == "" {
 		return nil
 	}
 
-	payload, err := buildPayload(proxyChecker, version)
+	payload, err := buildPayload(proxyChecker, version, prod)
 	if err != nil {
 		return err
 	}

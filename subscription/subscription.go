@@ -3,7 +3,9 @@ package subscription
 import (
 	"fmt"
 	"net"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"xray-checker/config"
 	"xray-checker/logger"
@@ -73,12 +75,13 @@ func ReadFromMultipleSources(urls []string) ([]*models.ProxyConfig, error) {
 	}
 
 	if len(urls) == 1 {
-		configs, name, err := ReadFromSource(urls[0])
+		prod, link := SplitProd(urls[0])
+		configs, name, err := ReadFromSource(link)
 		if err != nil {
 			return nil, err
 		}
 		for _, cfg := range configs {
-			cfg.SubName = name
+			cfg.SubName, cfg.SubURL, cfg.Prod = name, link, prod
 		}
 		if name != "" {
 			SetSubscriptionName(name)
@@ -96,9 +99,10 @@ func ReadFromMultipleSources(urls []string) ([]*models.ProxyConfig, error) {
 		wg.Add(1)
 		go func(u string) {
 			defer wg.Done()
-			configs, name, err := ReadFromSource(u)
+			prod, link := SplitProd(u)
+			configs, name, err := ReadFromSource(link)
 			for _, cfg := range configs {
-				cfg.SubName = name
+				cfg.SubName, cfg.SubURL, cfg.Prod = name, link, prod
 			}
 			resultMu.Lock()
 			resultMap[u] = subscriptionResult{
@@ -121,11 +125,15 @@ func ReadFromMultipleSources(urls []string) ([]*models.ProxyConfig, error) {
 	for _, url := range urls {
 		result := resultMap[url]
 		if result.Error != nil {
-			logger.Warn("Failed to fetch subscription %s: %v", result.URL, result.Error)
-			errors = append(errors, fmt.Errorf("%s: %v", result.URL, result.Error))
+			prod, link := SplitProd(result.URL)
+			prev := recall(url)
+			logger.Warn("Failed to fetch subscription %s %s: %v — using previous %d proxies", prod, linkHost(link), result.Error, len(prev))
+			errors = append(errors, fmt.Errorf("%s: %v", linkHost(link), result.Error))
+			allConfigs = append(allConfigs, prev...)
 			continue
 		}
-		logger.Debug("Fetched %d proxies from %s (name: %s)", len(result.Configs), result.URL, result.Name)
+		logger.Debug("Fetched %d proxies (name: %s)", len(result.Configs), result.Name)
+		remember(url, result.Configs)
 		allConfigs = append(allConfigs, result.Configs...)
 		if firstName == "" && result.Name != "" {
 			firstName = result.Name
@@ -149,13 +157,21 @@ func ReadFromMultipleSources(urls []string) ([]*models.ProxyConfig, error) {
 	return allConfigs, nil
 }
 
+// stubMark — стрелка в имени: строка-заголовок в списке клиента («⬇ Дополнительно ⬇»), а не хост.
+// Адреса у неё нет, проверять нечего.
+const stubMark = "⬇"
+
+func withoutStubs(configs []*models.ProxyConfig) []*models.ProxyConfig {
+	return slices.DeleteFunc(configs, func(c *models.ProxyConfig) bool { return strings.Contains(c.Name, stubMark) })
+}
+
 func ReadFromSource(source string) ([]*models.ProxyConfig, string, error) {
 	parser := NewParser()
 	result, err := parser.Parse(source)
 	if err != nil {
 		return nil, "", err
 	}
-	return result.Configs, result.Name, nil
+	return withoutStubs(result.Configs), result.Name, nil
 }
 
 // ReadFromSourceAsClient — как ReadFromSource, но с userAgent и HWID checker'а. Для чужих подписок,
@@ -165,7 +181,7 @@ func ReadFromSourceAsClient(source, userAgent string) ([]*models.ProxyConfig, st
 	if err != nil {
 		return nil, "", err
 	}
-	return result.Configs, result.Name, nil
+	return withoutStubs(result.Configs), result.Name, nil
 }
 
 var lookupIP = net.LookupIP

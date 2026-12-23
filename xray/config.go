@@ -12,13 +12,16 @@ import (
 	"github.com/xtls/xray-core/infra/conf/serial"
 )
 
-type ConfigGenerator struct{}
+type ConfigGenerator struct {
+	startPort int // первый порт: у основного xray и Lifetime разный, по нему различаются метки
+}
 
 func NewConfigGenerator() *ConfigGenerator {
 	return &ConfigGenerator{}
 }
 
 func (g *ConfigGenerator) GenerateConfig(proxies []*models.ProxyConfig, startPort int, xrayLogLevel string) ([]byte, error) {
+	g.startPort = startPort
 	config := map[string]interface{}{
 		"log": map[string]interface{}{
 			"loglevel": xrayLogLevel,
@@ -44,8 +47,9 @@ func validateConfigBuild(configBytes []byte) error {
 	return err
 }
 
-func fragmentDialerTag(proxy *models.ProxyConfig) string {
-	return fmt.Sprintf("probe-%d-fragment", proxy.Index)
+// fragmentDialerTag — метка с портом хоста: она одна на весь процесс, а xray в нём два (runner.go).
+func (g *ConfigGenerator) fragmentDialerTag(proxy *models.ProxyConfig) string {
+	return fmt.Sprintf("probe-%d-fragment", g.startPort+proxy.Index)
 }
 
 func outboundTag(proxy *models.ProxyConfig) string {
@@ -101,7 +105,7 @@ func (g *ConfigGenerator) GenerateValidatedConfig(proxies []*models.ProxyConfig,
 		idx := -1
 		if tag != "" {
 			for i, p := range current {
-				if outboundTag(p) == tag || (len(p.FragmentDialerSettings) > 0 && fragmentDialerTag(p) == tag) {
+				if outboundTag(p) == tag || (len(p.FragmentDialerSettings) > 0 && g.fragmentDialerTag(p) == tag) {
 					idx = i
 					break
 				}
@@ -171,7 +175,7 @@ func (g *ConfigGenerator) generateOutbounds(proxies []*models.ProxyConfig) []map
 		outbounds = append(outbounds, outbound)
 		if len(proxy.FragmentDialerSettings) > 0 {
 			outbounds = append(outbounds, map[string]interface{}{
-				"protocol": "freedom", "tag": fragmentDialerTag(proxy), "settings": proxy.FragmentDialerSettings,
+				"protocol": "freedom", "tag": g.fragmentDialerTag(proxy), "settings": proxy.FragmentDialerSettings,
 			})
 		}
 	}
@@ -311,7 +315,7 @@ func (g *ConfigGenerator) generateProxyOutbound(proxy *models.ProxyConfig) map[s
 	if proxy.Protocol != "wireguard" {
 		stream := g.generateStreamSettings(proxy)
 		if len(proxy.FragmentDialerSettings) > 0 {
-			stream["sockopt"] = map[string]interface{}{"dialerProxy": fragmentDialerTag(proxy)}
+			stream["sockopt"] = map[string]interface{}{"dialerProxy": g.fragmentDialerTag(proxy)}
 		}
 		outbound["streamSettings"] = stream
 	}

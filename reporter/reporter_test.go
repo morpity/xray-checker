@@ -49,7 +49,7 @@ func TestPayloadMatchesIngestContract(t *testing.T) {
 		[]string{srv.URL + "/x"}, 5, 50, []string{srv.URL + "/d"}, 50, "download", 0)
 	pc.CheckAllProxies()
 
-	payload, err := buildPayload(pc, "test")
+	payload, err := buildPayload(pc, "test", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestPayloadMatchesIngestContract(t *testing.T) {
 	// пустую строку старый ingest отклонил бы (422), а дашборд берёт регион по IP.
 	config.CLIConfig.Report.Region = ""
 	config.CLIConfig.Report.City = ""
-	bare, err := buildPayload(pc, "test")
+	bare, err := buildPayload(pc, "test", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestPayloadIPv6(t *testing.T) {
 	pc := checker.NewProxyChecker(nil, 1, ip.URL, 5, "", nil, 5, 50, nil, 50, "download", 0)
 
 	sent := func() any {
-		payload, err := buildPayload(pc, "test")
+		payload, err := buildPayload(pc, "test", "")
 		if err != nil {
 			t.Fatal(err)
 		}

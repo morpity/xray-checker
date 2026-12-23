@@ -80,23 +80,25 @@ func SendLifetimeReport(pc *checker.ProxyChecker, configs []*models.ProxyConfig,
 // жив — через хост скачался YouTube, как у чужих. Прод — из REPORT_URL. Без проверки YouTube в результате
 // (LTE в лёгком проходе, метод не download) — по общему online.
 func SendOwnLifetimeReport(pc *checker.ProxyChecker, version string) error {
+	return eachProd(pc, func(prod string) error { return sendOwnLifetime(pc, version, prod) })
+}
+
+func sendOwnLifetime(pc *checker.ProxyChecker, version, prod string) error {
 	url := LifetimeReportURL(config.CLIConfig.Report.URL)
-	prod := ReportProd(config.CLIConfig.Report.URL)
-	if url == "" || prod == "" {
+	name := prod
+	if name == "" {
+		name = ReportProd(config.CLIConfig.Report.URL)
+	}
+	if url == "" || name == "" {
 		return fmt.Errorf("REPORT_URL is not .../xray-probe/<prod>/report")
 	}
-	// домен подписки — у записи; одна подписка — и её полный адрес (кнопка «скопировать» на дашборде)
-	var subName, subURL string
-	if urls := config.CLIConfig.Subscription.URLs; len(urls) == 1 {
-		subURL = strings.TrimSpace(urls[0])
-		subName = subHost(subURL)
-	}
 	var configs []*models.ProxyConfig
-	for _, p := range pc.GetProxies() {
+	for _, p := range ofProd(pc.GetProxies(), prod) {
 		c := *p
-		c.Prod = prod
-		if subName != "" {
-			c.SubName, c.SubURL = subName, subURL
+		c.Prod = name
+		if link := strings.TrimSpace(c.SubURL); link != "" {
+			// домен подписки — у записи, полный адрес — для кнопки «скопировать» на дашборде
+			c.SubName, c.SubURL = subHost(link), link
 		}
 		configs = append(configs, &c)
 	}

@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 
 	"xray-checker/logger"
 
 	"github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/dns"
+	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/infra/conf/serial"
 	_ "github.com/xtls/xray-core/main/distro/all"
+	"github.com/xtls/xray-core/transport/internet"
 )
 
 type filteredLogHandler struct{}
@@ -62,8 +67,10 @@ func (r *Runner) Start() error {
 	if err != nil {
 		return fmt.Errorf("error creating Xray instance: %v", err)
 	}
+	shareOutbounds(instance)
 
 	if err := instance.Start(); err != nil {
+		unshareOutbounds(instance)
 		return fmt.Errorf("error starting Xray: %v", err)
 	}
 
@@ -75,6 +82,7 @@ func (r *Runner) Start() error {
 
 func (r *Runner) Stop() error {
 	if r.instance != nil {
+		unshareOutbounds(r.instance)
 		err := r.instance.Close()
 		r.instance = nil
 		if err != nil {
@@ -83,4 +91,45 @@ func (r *Runner) Stop() error {
 		logger.Debug("Xray instance stopped")
 	}
 	return nil
+}
+
+// В xray-core таблица выходов для dialerProxy (фрагментация) — одна на процесс, её занимает xray,
+// созданный последним. А их у нас два: основной и Lifetime. Без общей таблицы хосты с фрагментацией у
+// первого не находят свой выход: соединение сразу рвётся (EOF), и все они «недоступны».
+// Метки у двух xray разные (fragmentDialerTag).
+var shared struct {
+	sync.RWMutex
+	instances []*core.Instance
+}
+
+type sharedOutbounds struct {
+	outbound.Manager // всё, кроме GetHandler, — от xray, созданного последним
+}
+
+func (sharedOutbounds) GetHandler(tag string) outbound.Handler {
+	shared.RLock()
+	defer shared.RUnlock()
+	for _, in := range shared.instances {
+		if h := outboundsOf(in).GetHandler(tag); h != nil {
+			return h
+		}
+	}
+	return nil
+}
+
+func outboundsOf(in *core.Instance) outbound.Manager {
+	return in.GetFeature(outbound.ManagerType()).(outbound.Manager)
+}
+
+func shareOutbounds(in *core.Instance) {
+	shared.Lock()
+	shared.instances = append(shared.instances, in)
+	shared.Unlock()
+	internet.InitSystemDialer(in.GetFeature(dns.ClientType()).(dns.Client), sharedOutbounds{outboundsOf(in)})
+}
+
+func unshareOutbounds(in *core.Instance) {
+	shared.Lock()
+	defer shared.Unlock()
+	shared.instances = slices.DeleteFunc(shared.instances, func(x *core.Instance) bool { return x == in })
 }

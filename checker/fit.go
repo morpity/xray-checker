@@ -51,37 +51,83 @@ func (pc *ProxyChecker) directRound() []DownloadCheck {
 	return out
 }
 
+// directRounds — прямые проверки одного прохода: directChecksPerRun раз на всю точку, сколько бы продов
+// она ни проверяла. Результат идёт первым хостам каждого прода: у прода свой отчёт, и по прямым
+// проверкам в нём дашборд решает, рабочая ли точка.
+type directRounds struct {
+	mu     sync.Mutex
+	rounds []func() []DownloadCheck // каждая выполняется один раз, повторный вызов ждёт и берёт готовое
+	taken  map[string]int           // прод -> сколько хостов уже получили
+	done   [][]DownloadCheck
+}
+
+func (pc *ProxyChecker) newDirectRounds() *directRounds {
+	d := &directRounds{taken: map[string]int{}}
+	if len(pc.censorURL) == 0 {
+		return d
+	}
+	for range directChecksPerRun {
+		d.rounds = append(d.rounds, sync.OnceValue(func() []DownloadCheck {
+			round := pc.directRound()
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			d.done = append(d.done, round)
+			return round
+		}))
+	}
+	return d
+}
+
+// take — проверка для очередного хоста прода; nil — его первые хосты уже получили свои.
+func (d *directRounds) take(prod string) func() []DownloadCheck {
+	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := d.taken[prod]
+	if n >= len(d.rounds) {
+		return nil
+	}
+	d.taken[prod]++
+	return d.rounds[n]
+}
+
+func (d *directRounds) results() [][]DownloadCheck {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.done
+}
+
 // selfCheckFirst — годится ли точка, до проверки хостов. Только в первом проходе и пока точка негодная:
-// у годной прямые проверки идут вместе с хостами, как раньше, и проход не удлиняется.
+// у годной прямые проверки идут вместе с хостами, и проход не удлиняется.
 // false — хосты не проверять, прямые проверки уже записаны в результаты.
 func (pc *ProxyChecker) selfCheckFirst(proxies []*models.ProxyConfig) bool {
-	pc.directReady, pc.directDone = nil, nil
+	pc.direct = pc.newDirectRounds()
 	if pc.checkMethod != "download" || len(pc.censorURL) == 0 || len(proxies) == 0 || (pc.selfChecked && !pc.Unfit()) {
 		return true
 	}
-	rounds := make([][]DownloadCheck, min(directChecksPerRun, len(proxies)))
 	var wg sync.WaitGroup
-	for i := range rounds {
+	for _, round := range pc.direct.rounds[:min(directChecksPerRun, len(proxies))] {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			rounds[i] = pc.directRound()
+			round()
 		}()
 	}
 	wg.Wait()
-	pc.setFit(rounds)
+	pc.setFit(pc.direct.results())
 	if !pc.Unfit() {
-		pc.directReady = rounds
 		return true
 	}
 	logger.Warn("YouTube or Telegram opens directly at this probe — it is unfit, %d hosts not checked", len(proxies))
-	for i, p := range proxies {
+	for _, p := range proxies {
 		if p.StableID == "" {
 			p.StableID = p.GenerateStableID()
 		}
 		r := proxyResult{lastCheck: time.Now()}
-		if i < len(rounds) {
-			r.checks = rounds[i] // по ним дашборд показывает, почему точка негодная
+		if round := pc.direct.take(p.Prod); round != nil {
+			r.checks = round() // по ним дашборд показывает, почему точка негодная
 		}
 		pc.results.Store(proxyMetricKey(p), r)
 	}

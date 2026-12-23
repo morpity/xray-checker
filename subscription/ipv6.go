@@ -42,8 +42,9 @@ var ipv6State struct {
 // refreshIPv6 проверяет IPv6 точки заново; вызывается раз в проход, перед раскрытием доменов.
 func refreshIPv6() bool {
 	answers := make(chan bool, len(ipv6Targets))
+	dial := dialIPv6 // отставшие соединения доживают после выхода, а тесты подмену уже вернули
 	for _, addr := range ipv6Targets {
-		go func() { answers <- dialIPv6(addr) == nil }()
+		go func() { answers <- dial(addr) == nil }()
 	}
 	ok := false
 	for range ipv6Targets {
