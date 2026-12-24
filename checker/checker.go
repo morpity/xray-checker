@@ -46,15 +46,12 @@ type ProxyChecker struct {
 	pingTimeout      time.Duration // сколько ждать ответа на пинг
 	telegramDC       string        // дата-центр Telegram (checkByTelegramDC); пусто — без проверки
 	checkMethod      string
-	checkConcurrency int               // max proxies checked in parallel per cycle; 0 = unlimited
-	directLeft       atomic.Int64      // сколько прямых проверок ещё осталось в этом проходе
-	directReady      [][]DownloadCheck // прямые проверки сделаны до хостов (selfCheckFirst)
-	directMu         sync.Mutex
-	directDone       [][]DownloadCheck // прямые проверки, сделанные вместе с хостами
-	selfChecked      bool              // годность точки уже узнавали
-	unfit            atomic.Bool       // точка негодная (fit.go)
-	lte              lteMode           // реже и легче для дорогих хостов (LTE); пусто — выключено
-	lteRuns          sync.Map          // proxyMetricLabels -> *lteState
+	checkConcurrency int           // max proxies checked in parallel per cycle; 0 = unlimited
+	direct           *directRounds // прямые проверки прохода, общие для всех продов (fit.go)
+	selfChecked      bool          // годность точки уже узнавали
+	unfit            atomic.Bool   // точка негодная (fit.go)
+	lte              lteMode       // реже и легче для дорогих хостов (LTE); пусто — выключено
+	lteRuns          sync.Map      // proxyMetricLabels -> *lteState
 	mu               sync.RWMutex
 }
 
@@ -326,19 +323,14 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 
 		// Свои адреса напрямую с пробы, без прокси (censorURL): есть ли интернет у самой
 		// пробы в тот же момент. Идут параллельно с проверками через xray.
-		// Не у каждого хоста: только пока не кончились directChecksPerRun на этот проход.
+		// Не у каждого хоста: у первых directChecksPerRun каждого прода.
 		var direct []DownloadCheck
 		var wg sync.WaitGroup
-		if n := pc.directLeft.Add(-1); n >= 0 && pc.directReady != nil {
-			direct = pc.directReady[n]
-		} else if n >= 0 && len(pc.censorURL) > 0 {
+		if round := pc.direct.take(proxy.Prod); round != nil {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				direct = pc.directRound()
-				pc.directMu.Lock()
-				pc.directDone = append(pc.directDone, direct)
-				pc.directMu.Unlock()
+				direct = round()
 			}()
 		}
 
@@ -815,12 +807,8 @@ func (pc *ProxyChecker) CheckAllProxies() {
 	if !pc.selfCheckFirst(proxiesToCheck) {
 		return
 	}
-	pc.directLeft.Store(directChecksPerRun)
-	if pc.directReady != nil { // сделаны до хостов: столько, сколько есть
-		pc.directLeft.Store(int64(len(pc.directReady)))
-	}
 	runBoundedChecks(proxiesToCheck, pc.checkConcurrency, pc.checkProxyInternal)
-	pc.setFit(pc.directDone)
+	pc.setFit(pc.direct.results())
 }
 
 // CheckProxies — проверить только эти прокси (повтор непрошедших в проходе Lifetime).

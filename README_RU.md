@@ -51,7 +51,7 @@ Xray Checker - это инструмент для мониторинга дос�
 
 Задать нужно только четыре переменные:
 
-- `SUBSCRIPTION_URL` — адрес подписки с окончанием `/v2ray-json`.
+- `SUBSCRIPTION_URL` — адреса подписок с окончанием `/v2ray-json`. Точка проверяет все проды сразу: `<прод>=<адрес>` через запятую, отчёт каждого прода уходит отдельно. Без имени прода подписка относится к проду из `REPORT_URL`.
 - `REPORT_URL` — `https://bot.rutest.npvpn.net:3001/xray-probe/npvpn/report`.
 - `REPORT_TOKEN` — значение `XRAY_PROBE_REPORT_TOKEN` из `/home/monitoring/.env` на rutest.
   Спросите у администратора мониторинга, в git его не кладите.
@@ -65,7 +65,7 @@ Xray Checker - это инструмент для мониторинга дос�
 
 ```bash
 cat > probe.env <<'EOF'
-SUBSCRIPTION_URL=https://<адрес подписки>/sub/<ключ>/v2ray-json
+SUBSCRIPTION_URL=npvpn=https://<адрес подписки npvpn>/sub/<ключ>/v2ray-json,<второй прод>=https://<адрес его подписки>/sub/<ключ>/v2ray-json
 REPORT_URL=https://bot.rutest.npvpn.net:3001/xray-probe/npvpn/report
 REPORT_TOKEN=<токен>
 PROBE_SLUG=krsk-rostelecom-home

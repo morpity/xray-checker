@@ -130,3 +130,42 @@ func TestLTEDoesNotRepeatOldDirectChecks(t *testing.T) {
 		t.Fatalf("пропуск: прямых %d, через хост %d, соединений +%d", count(pc, "direct"), count(pc, "xray"), hits.Load()-before)
 	}
 }
+
+// Ловит: точка с двумя продами шлёт прямые проверки только у первого — other считался бы без них рабочим
+// всегда, а таблица точек у него была бы пустой; или качает их отдельно для каждого прода (лишний трафик).
+func TestDirectChecksSharedByProds(t *testing.T) {
+	names := []string{"n1", "n2", "n3", "n4", "n5", "n6", "o1", "o2", "o3", "o4", "o5", "o6"}
+	for _, unfit := range []bool{false, true} {
+		pc, open, _ := probe(t, names...)
+		var rounds atomic.Int64
+		direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			rounds.Add(1)
+			w.Write(make([]byte, 100))
+		}))
+		defer direct.Close()
+		pc.censorURL = append(pc.censorURL, direct.URL)
+		if unfit {
+			open.Store("max youtube")
+		}
+		for _, p := range pc.GetProxies() {
+			p.Prod = map[byte]string{'n': "npvpn", 'o': "other"}[p.Name[0]]
+		}
+		for run := 1; run <= 2; run++ {
+			pc.CheckAllProxies()
+			got := map[string]int{}
+			for _, p := range pc.GetProxies() {
+				for _, c := range pc.GetDownloadChecksByStableID(p.StableID) {
+					if c.Via == "direct" && c.URL == direct.URL {
+						got[p.Prod]++
+					}
+				}
+			}
+			if got["npvpn"] != directChecksPerRun || got["other"] != directChecksPerRun {
+				t.Errorf("негодная=%t, проход %d: прямых проверок по продам %v, ждали по %d", unfit, run, got, directChecksPerRun)
+			}
+			if n := rounds.Load(); n != int64(run*directChecksPerRun) {
+				t.Errorf("негодная=%t, проход %d: сходили напрямую %d раз, ждали %d", unfit, run, n, run*directChecksPerRun)
+			}
+		}
+	}
+}

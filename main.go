@@ -156,7 +156,7 @@ func main() {
 		}
 
 		if config.CLIConfig.Report.URL != "" {
-			if err := reporter.SendReport(proxyChecker, version); err != nil {
+			if err := reporter.SendReports(proxyChecker, version); err != nil {
 				logger.Error("Report failed: %v", err)
 			}
 			// жизнь своих конфигов (Xray Config Lifetime) — по этому же проходу, после основного отчёта:

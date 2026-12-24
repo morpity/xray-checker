@@ -4,20 +4,21 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"sync/atomic"
 	"testing"
 
 	"xray-checker/models"
 )
 
 // fakeNet — точка с IPv6 или без и DNS без сети; состояние IPv6 — как у только что запущенного checker'а.
-func fakeNet(t *testing.T, ipv6 *bool, dns map[string][]string) {
+func fakeNet(t *testing.T, ipv6 *atomic.Bool, dns map[string][]string) {
 	t.Helper()
 	dial, lookup := dialIPv6, lookupIP
 	reset := func() { ipv6State.known, ipv6State.has, ipv6State.fails = false, false, 0 }
 	reset()
 	t.Cleanup(func() { dialIPv6, lookupIP = dial, lookup; reset() })
 	dialIPv6 = func(string) error {
-		if *ipv6 {
+		if ipv6.Load() {
 			return nil
 		}
 		return errors.New("network is unreachable")
@@ -51,7 +52,7 @@ func lte(server string) *models.ProxyConfig {
 // Ловит: точка без IPv6 проверяет IPv6-адрес хоста — вечно красная строка и ложный алерт (23-12);
 // имя IPv4-адреса зависит от того, есть ли у точки IPv6 — один хост на дашборде несколькими строками.
 func TestResolveIPv6OnlyWhenProbeHasIt(t *testing.T) {
-	has := false
+	var has atomic.Bool
 	fakeNet(t, &has, map[string][]string{"both.test": {"2001:db8::1", "192.0.2.1"}, "v6.test": {"2001:db8::2"}})
 
 	got := resolvedNames(t, lte("both.test"), lte("v6.test"), lte("2001:db8::3"), lte("192.0.2.9"))
@@ -62,7 +63,7 @@ func TestResolveIPv6OnlyWhenProbeHasIt(t *testing.T) {
 		t.Errorf("HasIPv6 = %v, ждали false", v)
 	}
 
-	has = true
+	has.Store(true)
 	got = resolvedNames(t, lte("both.test"), lte("v6.test"), lte("2001:db8::3"))
 	want := []string{"[LTE] #3 192.0.2.1", "[LTE] #3 IPv6 2001:db8::1", "[LTE] #3 IPv6 2001:db8::2", "[LTE] #3 2001:db8::3"}
 	if !slices.Equal(got, want) {
@@ -76,10 +77,11 @@ func TestResolveIPv6OnlyWhenProbeHasIt(t *testing.T) {
 // Ловит: одна неудача проверки IPv6 убирает хосты на проход (перезапуск xray и дыра на дашборде);
 // IPv6 пропал совсем, а точка всё проверяет по нему.
 func TestIPv6LostOnlyAfterTwoFailures(t *testing.T) {
-	has := true
+	var has atomic.Bool
+	has.Store(true)
 	fakeNet(t, &has, nil)
 	for i, step := range []struct{ net, want bool }{{true, true}, {false, true}, {true, true}, {false, true}, {false, false}, {true, true}} {
-		has = step.net
+		has.Store(step.net)
 		if got := refreshIPv6(); got != step.want {
 			t.Errorf("проход %d: IPv6 = %t, ждали %t", i, got, step.want)
 		}
@@ -88,7 +90,7 @@ func TestIPv6LostOnlyAfterTwoFailures(t *testing.T) {
 
 // Ловит: у домена с несколькими IPv4 пропала нумерация или она зависит от порядка ответа DNS.
 func TestResolveNumbersSeveralIPv4(t *testing.T) {
-	has := false
+	var has atomic.Bool
 	dns := map[string][]string{"many.test": {"192.0.2.1", "192.0.2.2"}}
 	fakeNet(t, &has, dns)
 	first := resolvedNames(t, lte("many.test"))
