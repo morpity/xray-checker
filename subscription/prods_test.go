@@ -6,20 +6,24 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"xray-checker/config"
 	"xray-checker/models"
+	"xray-checker/xray"
 )
 
-// Ловит: старая запись без прода сломалась; «=» внутри самой ссылки принят за имя прода.
+// Ловит: старая запись без прода сломалась; «=» внутри самой ссылки принят за имя прода; после запятой
+// пробел — и второй прод молча не проверяется.
 func TestSplitProd(t *testing.T) {
 	for in, want := range map[string][2]string{
 		"other=https://sub.test/sub/abc/v2ray-json": {"other", "https://sub.test/sub/abc/v2ray-json"},
 		"https://sub.test/sub/abc":                  {"", "https://sub.test/sub/abc"},
 		"https://sub.test/?a=https://x.test":        {"", "https://sub.test/?a=https://x.test"},
 		"file:///sub.json":                          {"", "file:///sub.json"},
+		" other=https://sub.test/sub/abc ":          {"other", "https://sub.test/sub/abc"},
 	} {
 		if prod, link := SplitProd(in); prod != want[0] || link != want[1] {
 			t.Errorf("%s: прод %q, ссылка %q", in, prod, link)
@@ -56,6 +60,57 @@ func TestTwoProdsAndBrokenSubscription(t *testing.T) {
 		want := []string{"npvpn host-npvpn " + srv.URL + "/npvpn", "other host-other " + srv.URL + "/other"}
 		if !slices.Equal(got, want) {
 			t.Errorf("подписка other лежит=%t: %q, ждали %q", down, got, want)
+		}
+	}
+}
+
+// Ловит: подписка не отдалась, и у хостов, которые checker сейчас проверяет, сменился номер — а по нему
+// выбирается порт xray: хост проверялся бы через чужой, мёртвый показался бы живым.
+func TestBrokenSubscriptionKeepsLiveIndexes(t *testing.T) {
+	old := config.CLIConfig
+	t.Cleanup(func() { config.CLIConfig = old })
+	config.CLIConfig.Subscription.JSONFormat = false
+	var has, broken atomic.Bool
+	fakeNet(t, &has, map[string][]string{"many.test": {"192.0.2.1", "192.0.2.2", "192.0.2.3"}})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/other" && broken.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		server := map[string]string{"/npvpn": "many.test", "/other": "192.0.2.9"}[r.URL.Path]
+		fmt.Fprintf(w, "vless://11111111-1111-1111-1111-111111111111@%s:443?type=tcp&security=none#h", server)
+	}))
+	defer srv.Close()
+	read := func() []*models.ProxyConfig {
+		configs, err := ReadFromMultipleSources([]string{"npvpn=" + srv.URL + "/npvpn", "other=" + srv.URL + "/other"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if configs, err = ResolveDomainsForConfigs(configs); err != nil {
+			t.Fatal(err)
+		}
+		return configs
+	}
+	live := read()
+	xray.PrepareProxyConfigs(live)
+	broken.Store(true)
+	if again := read(); !xray.IsConfigsEqual(live, again) {
+		t.Fatalf("список сменился: было %d, стало %d", len(live), len(again))
+	}
+	for i, c := range live {
+		if c.Index != i {
+			t.Errorf("%s %s: номер %d, ждали %d", c.Prod, c.Server, c.Index, i)
+		}
+	}
+}
+
+// Ловит: подписка не скачалась — и её ссылка с ключом целиком в логе.
+func TestFetchErrorHidesLink(t *testing.T) {
+	for _, link := range []string{"http://127.0.0.1:1/sub/SECRET/v2ray-json", "http://127.0.0.1:1/sub/SECRET\x7f"} {
+		for _, urls := range [][]string{{link}, {link, link + "2"}} {
+			if _, err := ReadFromMultipleSources(urls); err == nil || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("подписок %d: %v", len(urls), err)
+			}
 		}
 	}
 }

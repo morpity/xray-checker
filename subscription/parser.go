@@ -904,7 +904,7 @@ func (p *Parser) fetchURLContent(source string) (*fetchResult, error) {
 
 	req, err := http.NewRequest("GET", cleanURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, withoutLink(err)
 	}
 
 	sub := config.CLIConfig.Subscription
@@ -943,7 +943,7 @@ func (p *Parser) fetchURLContent(source string) (*fetchResult, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, withoutLink(err)
 	}
 	defer resp.Body.Close()
 

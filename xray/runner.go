@@ -65,6 +65,7 @@ func (r *Runner) Start() error {
 
 	instance, err := core.New(coreConfig)
 	if err != nil {
+		shareLast() // не создался, а таблицу выходов уже занял
 		return fmt.Errorf("error creating Xray instance: %v", err)
 	}
 	shareOutbounds(instance)
@@ -125,11 +126,22 @@ func shareOutbounds(in *core.Instance) {
 	shared.Lock()
 	shared.instances = append(shared.instances, in)
 	shared.Unlock()
-	internet.InitSystemDialer(in.GetFeature(dns.ClientType()).(dns.Client), sharedOutbounds{outboundsOf(in)})
+	shareLast()
+}
+
+// shareLast — отдать таблицу последнему из работающих xray: после нового, остановленного и не созданного.
+func shareLast() {
+	shared.RLock()
+	defer shared.RUnlock()
+	if n := len(shared.instances); n > 0 {
+		in := shared.instances[n-1]
+		internet.InitSystemDialer(in.GetFeature(dns.ClientType()).(dns.Client), sharedOutbounds{outboundsOf(in)})
+	}
 }
 
 func unshareOutbounds(in *core.Instance) {
 	shared.Lock()
-	defer shared.Unlock()
 	shared.instances = slices.DeleteFunc(shared.instances, func(x *core.Instance) bool { return x == in })
+	shared.Unlock()
+	shareLast()
 }

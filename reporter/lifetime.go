@@ -85,17 +85,13 @@ func SendOwnLifetimeReport(pc *checker.ProxyChecker, version string) error {
 
 func sendOwnLifetime(pc *checker.ProxyChecker, version, prod string) error {
 	url := LifetimeReportURL(config.CLIConfig.Report.URL)
-	name := prod
-	if name == "" {
-		name = ReportProd(config.CLIConfig.Report.URL)
-	}
-	if url == "" || name == "" {
+	if url == "" || prod == "" {
 		return fmt.Errorf("REPORT_URL is not .../xray-probe/<prod>/report")
 	}
 	var configs []*models.ProxyConfig
 	for _, p := range ofProd(pc.GetProxies(), prod) {
 		c := *p
-		c.Prod = name
+		c.Prod = prod
 		if link := strings.TrimSpace(c.SubURL); link != "" {
 			// домен подписки — у записи, полный адрес — для кнопки «скопировать» на дашборде
 			c.SubName, c.SubURL = subHost(link), link

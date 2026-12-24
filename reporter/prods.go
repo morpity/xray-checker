@@ -23,12 +23,21 @@ func prodReportURL(reportURL, prod string) (string, error) {
 	return reportURL[:strings.LastIndex(reportURL, "/xray-probe/")] + "/xray-probe/" + prod + "/report", nil
 }
 
-// prodsOf — проды хостов по порядку подписок ("" — прод из REPORT_URL). Хостов нет — один пустой: отчёт, как раньше, уйдёт.
+// prodOf — прод хоста; у подписки без имени — из REPORT_URL. Иначе «без имени» и «npvpn=…» — два отчёта на один
+// адрес, и второй вытеснил бы хосты первого.
+func prodOf(p *models.ProxyConfig) string {
+	if p.Prod == "" {
+		return ReportProd(strings.TrimSpace(config.CLIConfig.Report.URL))
+	}
+	return p.Prod
+}
+
+// prodsOf — проды хостов по порядку подписок ("" — REPORT_URL другого вида, прода в нём нет). Хостов нет — один пустой: отчёт, как раньше, уйдёт.
 func prodsOf(proxies []*models.ProxyConfig) []string {
 	var prods []string
 	for _, p := range proxies {
-		if !slices.Contains(prods, p.Prod) {
-			prods = append(prods, p.Prod)
+		if prod := prodOf(p); !slices.Contains(prods, prod) {
+			prods = append(prods, prod)
 		}
 	}
 	if len(prods) == 0 {
@@ -40,7 +49,7 @@ func prodsOf(proxies []*models.ProxyConfig) []string {
 func ofProd(proxies []*models.ProxyConfig, prod string) []*models.ProxyConfig {
 	var out []*models.ProxyConfig
 	for _, p := range proxies {
-		if p.Prod == prod {
+		if prodOf(p) == prod {
 			out = append(out, p)
 		}
 	}

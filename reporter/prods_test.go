@@ -82,6 +82,12 @@ func TestReportPerProd(t *testing.T) {
 	}
 	refuse = ""
 
+	// одна подписка без имени, другая с именем того же прода — один отчёт: второй вытеснил бы хосты первого
+	if e1, e2 := send(host("x", ""), host("n1", "npvpn")); e1 != nil || e2 != nil || len(got["/xray-probe/npvpn/report"].Proxies) != 2 ||
+		len(got["/xray-lifetime/report npvpn"].Proxies) != 2 {
+		t.Errorf("с именем и без: %v %v %v", e1, e2, got)
+	}
+
 	// без имени прода у подписки — как раньше: прод из REPORT_URL
 	if e1, e2 := send(host("x", "")); e1 != nil || e2 != nil || len(got["/xray-probe/npvpn/report"].Proxies) != 1 ||
 		len(got["/xray-lifetime/report npvpn"].Proxies) != 1 {

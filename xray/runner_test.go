@@ -13,7 +13,7 @@ import (
 )
 
 // Ловит: запустился второй xray (Lifetime) — и хосты с фрагментацией у первого рвутся сразу (EOF): так
-// «упали» хосты второго прода; второй остановился — то же у оставшегося.
+// «упали» хосты второго прода; второй остановился или не создался вовсе — то же у оставшегося.
 func TestFragmentHostsWorkWithTwoXrays(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) }))
 	defer srv.Close()
@@ -56,5 +56,13 @@ func TestFragmentHostsWorkWithTwoXrays(t *testing.T) {
 	life.Stop()
 	if err := viaMain(); err != nil {
 		t.Errorf("второй остановлен: %v", err)
+	}
+	broken := filepath.Join(t.TempDir(), "x.json") // две одинаковые метки: конфиг читается, xray не создаётся
+	os.WriteFile(broken, []byte(`{"outbounds":[{"protocol":"freedom","tag":"x"},{"protocol":"freedom","tag":"x"}]}`), 0o600)
+	if NewRunner(broken).Start() == nil {
+		t.Fatal("xray с одинаковыми метками создался")
+	}
+	if err := viaMain(); err != nil {
+		t.Errorf("второй не создался: %v", err)
 	}
 }

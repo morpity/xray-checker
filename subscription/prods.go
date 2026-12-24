@@ -1,8 +1,10 @@
 package subscription
 
 import (
+	"errors"
 	"net/url"
 	"regexp"
+	"strings"
 	"sync"
 
 	"xray-checker/models"
@@ -13,8 +15,9 @@ import (
 // Без имени прода — как раньше: прод из REPORT_URL.
 var prodSource = regexp.MustCompile(`^([A-Za-z0-9_-]+)=(https?://.+|file://.+)$`)
 
-// SplitProd — имя прода и сама ссылка; имени нет — прод пустой.
+// SplitProd — имя прода и сама ссылка; имени нет — прод пустой. Пробелы по краям («…, other=…») не в счёт.
 func SplitProd(source string) (prod, link string) {
+	source = strings.TrimSpace(source)
 	if m := prodSource.FindStringSubmatch(source); m != nil {
 		return m[1], m[2]
 	}
@@ -35,10 +38,25 @@ func remember(source string, configs []*models.ProxyConfig) {
 	lastGood.configs[source] = configs
 }
 
+// recall — копии: сами хосты checker сейчас проверяет, а у списка меняются номера (Index — порт xray).
 func recall(source string) []*models.ProxyConfig {
 	lastGood.Lock()
 	defer lastGood.Unlock()
-	return lastGood.configs[source]
+	var out []*models.ProxyConfig
+	for _, p := range lastGood.configs[source] {
+		c := *p
+		out = append(out, &c)
+	}
+	return out
+}
+
+// withoutLink — ошибка запроса без адреса: Go вписывает в неё ссылку целиком, а ссылка подписки — секрет.
+func withoutLink(err error) error {
+	var u *url.Error
+	if errors.As(err, &u) {
+		return u.Err
+	}
+	return err
 }
 
 // linkHost — подписка в логе: только домен, сама ссылка — секрет.
