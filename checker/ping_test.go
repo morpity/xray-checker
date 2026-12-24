@@ -127,8 +127,8 @@ func TestPingDecidesOnline(t *testing.T) {
 		if len(checks) != 2 || !checks[1].Success || checks[1].Via != "xray" {
 			t.Fatalf("checks=%+v: ждали сайт ok, затем пинг через xray ok", checks)
 		}
-		if conns != 4 {
-			t.Errorf("через SOCKS прошло %d соединений, ждали 4: сайт, 2 попытки пинга (2 удачных — исход ясен) и IP выхода", conns)
+		if conns != 3 {
+			t.Errorf("через SOCKS прошло %d соединений, ждали 3: сайт, одна попытка пинга (прошла — вторая не нужна) и IP выхода", conns)
 		}
 		if latency != checks[0].TTFB {
 			t.Errorf("задержка %v, ждали TTFB сайта %v", latency, checks[0].TTFB)
@@ -170,9 +170,9 @@ func pingSeq(t *testing.T, seq string) (string, *atomic.Int64) {
 	return srv.URL, &n
 }
 
-// Ловит: пинг снова одной попыткой (тестеры из одной сети расходятся из-за одного медленного
-// ответа), успех по одной удачной из трёх (LTE #1 стал бы зелёным), лишние попытки после ясного
-// исхода, ошибка без счёта попыток.
+// Ловит: первая попытка прошла, а трафик тратится на вторую; один медленный ответ сразу валит проход
+// (тестеры из одной сети расходились); после провала первой хватает одной удачной из трёх; лишние
+// попытки после ясного исхода; ошибка без счёта попыток.
 func TestPingMajorityOfAttempts(t *testing.T) {
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	cases := []struct {
@@ -180,12 +180,10 @@ func TestPingMajorityOfAttempts(t *testing.T) {
 		ok       bool
 		requests int64
 	}{
-		{"ff", true, 2},  // 2 удачных — третья не нужна
-		{"sff", true, 3}, // один медленный ответ проход не валит
-		{"fsf", true, 3},
+		{"f", true, 1},    // первая прошла — вторая не нужна
+		{"sff", true, 3},  // один медленный ответ проход не валит
 		{"ss", false, 2},  // 2 провала — третья не нужна
-		{"fss", false, 3}, // одна удачная из трёх — провал
-		{"sfs", false, 3},
+		{"sfs", false, 3}, // первая не прошла, дальше одна удачная — провал
 	}
 	for _, c := range cases {
 		t.Run(c.seq, func(t *testing.T) {

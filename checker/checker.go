@@ -52,6 +52,8 @@ type ProxyChecker struct {
 	unfit            atomic.Bool   // точка негодная (fit.go)
 	lte              lteMode       // реже и легче для дорогих хостов (LTE); пусто — выключено
 	lteRuns          sync.Map      // proxyMetricLabels -> *lteState
+	sitesEvery       time.Duration // сайты через хост — раз в столько (sitesDue)
+	sitesNext        sync.Map      // proxyMetricLabels -> time.Time, когда качать снова
 	mu               sync.RWMutex
 }
 
@@ -110,6 +112,57 @@ type lteMode struct {
 	heavyEvery  int
 	siteMatch   string
 	siteMinSize int64
+}
+
+// siteWindow — сколько байт сайт может прислать через хост вперёд, пока мы не прочитали прежние (окно потока
+// HTTP/2). Без него главная YouTube приходила куском в 100+ КБ, хотя читаем мы 17 (23-12).
+const siteWindow = 8 << 10
+
+// hostTransport — запросы через хост. Без сжатия: порог скачивания — байты в сети, а не после распаковки.
+func hostTransport(proxy func(*http.Request) (*url.URL, error)) *http.Transport {
+	return &http.Transport{
+		Proxy:              proxy,
+		DisableKeepAlives:  true,
+		DisableCompression: true,
+		HTTP2:              &http.HTTP2Config{MaxReceiveBufferPerStream: siteWindow},
+	}
+}
+
+// SetSitesEvery — сайты и выходной IP через обычный хост берём раз в every, а не каждый проход: это почти весь
+// трафик точки. Пинг и Telegram — каждый проход; хост упал или ожил — сайты сразу (sitesNow). У работающего
+// LTE своё расписание (lteMode). 0 — каждый проход.
+func (pc *ProxyChecker) SetSitesEvery(every time.Duration) { pc.sitesEvery = every }
+
+// sitesDue — подошёл ли срок качать сайты через хост. Срок отсчитывается от прошлого срока, а не от проверки:
+// проходы идут раз в 2 минуты, и «раз в 5» выходит через 6 и 4, а не всегда через 6.
+func (pc *ProxyChecker) sitesDue(key proxyMetricLabels, now time.Time) bool {
+	var due time.Time
+	if v, ok := pc.sitesNext.Load(key); ok {
+		due = v.(time.Time)
+	}
+	if now.Before(due) {
+		return false
+	}
+	next := due.Add(pc.sitesEvery)
+	if !next.After(now) {
+		next = now.Add(pc.sitesEvery)
+	}
+	pc.sitesNext.Store(key, next)
+	return true
+}
+
+// sitesNow — качать ли сайты в этом проходе: подошёл срок (due) или пинг с Telegram разошлись с прошлым
+// состоянием хоста. Работал и не ответил — сразу видно, что с сайтами; лежал и ответил — без сайтов online не
+// поставим. Лежит и не отвечает — ждём срока: каждый проход качать сайты через лежащий хост — трафик впустую.
+func (pc *ProxyChecker) sitesNow(key proxyMetricLabels, prev *proxyResult, due, answers bool, now time.Time) bool {
+	if due || prev == nil {
+		return true
+	}
+	if answers == prev.status {
+		return false
+	}
+	pc.sitesNext.Store(key, now.Add(pc.sitesEvery))
+	return true
 }
 
 type lteState struct {
@@ -280,11 +333,8 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 	}
 
 	client := &http.Client{
-		Transport: &http.Transport{
-			Proxy:             http.ProxyURL(proxyURLParsed),
-			DisableKeepAlives: true,
-		},
-		Timeout: time.Second * time.Duration(pc.ipCheckTimeout),
+		Transport: hostTransport(http.ProxyURL(proxyURLParsed)),
+		Timeout:   time.Second * time.Duration(pc.ipCheckTimeout),
 	}
 
 	var checkSuccess bool
@@ -320,6 +370,9 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 				return
 			}
 		}
+		if !lte || prev == nil || !prev.status { // LTE не прошёл — дальше как обычный хост
+			heavy = pc.sitesDue(metricKey, time.Now())
+		}
 
 		// Свои адреса напрямую с пробы, без прокси (censorURL): есть ли интернет у самой
 		// пробы в тот же момент. Идут параллельно с проверками через xray.
@@ -334,15 +387,33 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 			}()
 		}
 
-		var checks []DownloadCheck
-		cached := map[int]bool{} // номера проверок из кеша LTE: в лог не пишем, их не качали
 		failed := 0
+		add := func(to []DownloadCheck, c DownloadCheck) []DownloadCheck {
+			c.Via = "xray"
+			if !c.Success {
+				failed++
+			}
+			return append(to, c)
+		}
+		// Каждый адрес пинга — отдельная проверка. Пинг и Telegram — до сайтов: от них зависит, качать ли сайты.
+		var alive []DownloadCheck
+		for _, u := range pc.pingURL {
+			alive = add(alive, checkByPingMajority(client, u, pc.pingTimeout))
+		}
+		if pc.telegramDC != "" {
+			alive = add(alive, majority(func() DownloadCheck { return checkByTelegramDC(client, pc.telegramDC, pc.pingTimeout) }))
+		}
+		sites := pc.sitesNow(metricKey, prev, heavy, failed == 0, time.Now())
+
+		// В отчёте сайты первыми: задержка хоста ниже — TTFB первого сайта.
+		var checks []DownloadCheck
+		cached := map[int]bool{} // номера проверок из кеша: в лог не пишем, их не качали
 		for _, u := range pc.downloadURL {
-			if !heavy {
-				// LTE без скачивания: прошлый удачный результат этого адреса
+			if !sites {
+				// без скачивания: прошлый результат этого адреса
 				if c, ok := prevCheck(prev, u); ok {
 					cached[len(checks)] = true
-					checks = append(checks, c)
+					checks = add(checks, c)
 					continue
 				}
 			}
@@ -350,40 +421,22 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 			if lte && pc.lte.siteMatch != "" && strings.Contains(u, pc.lte.siteMatch) && pc.lte.siteMinSize > 0 {
 				minSize = pc.lte.siteMinSize
 			}
-			c := pc.checkByDownload(client, u, minSize)
-			c.Via = "xray"
-			checks = append(checks, c)
-			if !c.Success {
-				failed++
+			checks = add(checks, pc.checkByDownload(client, u, minSize))
+		}
+		checks = append(checks, alive...)
+
+		// IP выхода в интернет через хост (у каскада — выходная нода) — вместе с сайтами. Не спрашивали или не
+		// узнали (хост лежит, вместо IP пришло что-то другое) — пусто: прошлый IP не повторяем, иначе он затрёт
+		// свежий, узнанный другой точкой. Последний известный хранит ingest (xray_host_exits).
+		exitIP := ""
+		if sites {
+			ip, _, err := pc.exitIP(client, pc.ipCheck)
+			if (err != nil || net.ParseIP(ip) == nil) && pc.ipCheckFallback != "" {
+				ip, _, err = pc.exitIP(client, pc.ipCheckFallback)
 			}
-		}
-		// Пинг после сайтов и в конце списка: задержка хоста ниже — по-прежнему TTFB первого сайта.
-		// Каждый адрес пинга — отдельная проверка.
-		for _, u := range pc.pingURL {
-			c := checkByPingMajority(client, u, pc.pingTimeout)
-			c.Via = "xray"
-			checks = append(checks, c)
-			if !c.Success {
-				failed++
+			if err == nil && net.ParseIP(ip) != nil {
+				exitIP = ip
 			}
-		}
-		if pc.telegramDC != "" {
-			c := majority(func() DownloadCheck { return checkByTelegramDC(client, pc.telegramDC, pc.pingTimeout) })
-			c.Via = "xray"
-			checks = append(checks, c)
-			if !c.Success {
-				failed++
-			}
-		}
-		// IP выхода в интернет через хост (у каскада — выходная нода). Не узнали (хост лежит,
-		// вместо IP пришло что-то другое) — пусто: прошлый IP не повторяем, иначе он затрёт свежий,
-		// узнанный другой точкой. Последний известный хранит ingest (xray_host_exits).
-		exitIP, _, err := pc.exitIP(client, pc.ipCheck)
-		if (err != nil || net.ParseIP(exitIP) == nil) && pc.ipCheckFallback != "" {
-			exitIP, _, err = pc.exitIP(client, pc.ipCheckFallback)
-		}
-		if err != nil || net.ParseIP(exitIP) == nil {
-			exitIP = ""
 		}
 		wg.Wait()
 		checks = append(checks, direct...)
@@ -428,13 +481,14 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 	}
 }
 
-// prevCheck — прошлая проверка адреса u через xray, если она прошла.
+// prevCheck — прошлая проверка адреса u через xray. Неудачную повторяет только лежащий хост: ответил —
+// сайты качаются заново (sitesNow), поэтому старая неудача рабочий хост не держит.
 func prevCheck(prev *proxyResult, u string) (DownloadCheck, bool) {
 	if prev == nil {
 		return DownloadCheck{}, false
 	}
 	for _, c := range prev.checks {
-		if c.Via == "xray" && c.URL == u && c.Success {
+		if c.Via == "xray" && c.URL == u {
 			return c, true
 		}
 	}
@@ -585,29 +639,32 @@ func (pc *ProxyChecker) checkByDownload(client *http.Client, targetURL string, m
 // перенаправлений, успех — ответ 200–399 не позже timeout. Сайты через хост могут
 // скачиваться, но если ответа приходится ждать дольше timeout, клиентом через хост
 // пользоваться нельзя. Тело не читаем: важно только, как быстро пришёл ответ.
-// Пинг за проход — до pingAttempts попыток подряд (каждая — новое соединение, keep-alive выключен),
-// успех — если прошли pingNeed. Одна попытка — лотерея: у хоста с хвостом задержек (обычно 1–2 с,
-// иногда дольше тайм-аута) тестеры из одной сети получали разный ответ. С 2 из 3 случайный
-// провал прохода редок, а хост, который не отвечает чаще, чем отвечает, проваливает почти всегда.
+// Пинг за проход — до pingAttempts попыток подряд (каждая — новое соединение, keep-alive выключен).
+// Первая прошла — готово: пинг и Telegram идут каждый проход, вторая попытка у работающего хоста — половина
+// их трафика (23-12). Не прошла — нужны pingNeed удачных из pingAttempts: один провал — лотерея (у хоста
+// с хвостом задержек ответ иногда дольше тайм-аута), а хост, который чаще не отвечает, проход провалит.
 const (
 	pingAttempts = 3
 	pingNeed     = 2
 )
 
-// checkByPingMajority — пинг 2 из 3: попытки идут, пока исход не ясен (2 удачных или 2 проваленных).
+// checkByPingMajority — пинг с первой попытки или 2 из 3: попытки идут, пока исход не ясен.
 // В отчёт — одна проверка: при успехе время удачной попытки, при провале — последней, с ошибкой
 // и счётом попыток.
 func checkByPingMajority(client *http.Client, targetURL string, timeout time.Duration) DownloadCheck {
 	return majority(func() DownloadCheck { return checkByPing(client, targetURL, timeout) })
 }
 
-// majority — 2 из 3 для любой короткой проверки (пинг, дата-центр Telegram).
+// majority — с первой попытки или 2 из 3 для любой короткой проверки (пинг, дата-центр Telegram).
 func majority(once func() DownloadCheck) DownloadCheck {
 	var ok, failed int
 	var good, last DownloadCheck
 	for i := 0; i < pingAttempts && ok < pingNeed && failed <= pingAttempts-pingNeed; i++ {
 		last = once()
 		if last.Success {
+			if i == 0 {
+				return last
+			}
 			ok++
 			good = last
 		} else {
@@ -807,13 +864,13 @@ func (pc *ProxyChecker) CheckAllProxies() {
 	if !pc.selfCheckFirst(proxiesToCheck) {
 		return
 	}
-	runBoundedChecks(proxiesToCheck, pc.checkConcurrency, pc.checkProxyInternal)
+	pc.checkOnce(proxiesToCheck)
 	pc.setFit(pc.direct.results())
 }
 
 // CheckProxies — проверить только эти прокси (повтор непрошедших в проходе Lifetime).
 func (pc *ProxyChecker) CheckProxies(proxies []*models.ProxyConfig) {
-	runBoundedChecks(proxies, pc.checkConcurrency, pc.checkProxyInternal)
+	pc.checkOnce(proxies)
 }
 
 // runBoundedChecks runs check(p) for every proxy concurrently. concurrency == 0

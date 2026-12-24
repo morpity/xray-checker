@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -82,17 +83,34 @@ func TestPingFromEnv(t *testing.T) {
 func TestDefaultsAreWorkingProbeSettings(t *testing.T) {
 	cli := parseEnv(t, map[string]string{"SUBSCRIPTION_URL": "https://example.invalid/sub"})
 	p := cli.Proxy
-	cf, tg, yt := "https://speed.cloudflare.com/__down?bytes=100000", "https://telegram.org/dl/desktop/linux", "https://www.youtube.com/"
+	cf, cfDirect, tg, yt := "https://speed.cloudflare.com/__down?bytes=17000", "https://speed.cloudflare.com/__down?bytes=20000", "https://telegram.org/dl/desktop/linux", "https://www.youtube.com/"
 	if want := []string{cf, yt}; !reflect.DeepEqual(p.DownloadUrlTarget, want) {
 		t.Errorf("через хост по умолчанию %q, ждали %q", p.DownloadUrlTarget, want)
 	}
-	if want := []string{"https://max.ru/", "https://ya.ru/", cf, tg, yt}; !reflect.DeepEqual(p.DownloadUrlCensor, want) {
+	if want := []string{"https://max.ru/", "https://ya.ru/", cfDirect, tg, yt}; !reflect.DeepEqual(p.DownloadUrlCensor, want) {
 		t.Errorf("напрямую по умолчанию %q, ждали %q", p.DownloadUrlCensor, want)
 	}
 	if p.CheckMethod != "download" || p.CheckInterval != 120 || p.DownloadTimeout != 12 ||
-		p.DownloadMinSize != 35000 || p.DownloadCensorMinSize != 18000 || !p.ResolveDomains || !cli.Subscription.JSONFormat {
+		p.DownloadMinSize != 17000 || p.DownloadCensorMinSize != 18000 || !p.ResolveDomains || !cli.Subscription.JSONFormat {
 		t.Errorf("по умолчанию: method=%s interval=%d timeout=%d min=%d censorMin=%d resolve=%v json=%v",
 			p.CheckMethod, p.CheckInterval, p.DownloadTimeout, p.DownloadMinSize, p.DownloadCensorMinSize, p.ResolveDomains, cli.Subscription.JSONFormat)
+	}
+	// Ловит: файл Cloudflare меньше своего порога — упали бы все хосты или все точки; порог не больше 16 КБ —
+	// замороженное на них соединение сошло бы за рабочее; LTE качает больше обычных
+	for _, c := range []struct {
+		urls []string
+		min  int64
+	}{{p.DownloadUrlTarget, p.DownloadMinSize}, {p.DownloadUrlCensor, p.DownloadCensorMinSize}} {
+		for _, u := range c.urls {
+			if _, size, ok := strings.Cut(u, "bytes="); ok {
+				if n, _ := strconv.ParseInt(size, 10, 64); n < c.min || c.min <= 16<<10 {
+					t.Errorf("%s: порог %d", u, c.min)
+				}
+			}
+		}
+	}
+	if p.LTESiteMinSize > p.DownloadMinSize {
+		t.Errorf("LTE качает %d, обычные %d", p.LTESiteMinSize, p.DownloadMinSize)
 	}
 	// Ловит: LTE (дорогой трафик) снова проверяется чаще, чем раз в 30 минут, или качает чаще раза в час
 	if check, heavy := p.LTEEveryRuns*p.CheckInterval, p.LTEEveryRuns*p.LTEHeavyEvery*p.CheckInterval; p.LTEMatch != "[LTE]" || check != 30*60 || heavy != 60*60 {

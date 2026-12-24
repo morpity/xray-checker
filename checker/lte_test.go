@@ -40,14 +40,3 @@ func TestLTEPlan(t *testing.T) {
 		t.Fatalf("after fail: got %q want %q", got, want)
 	}
 }
-
-// Неудача из кеша не берётся.
-func TestPrevCheckOnlySuccess(t *testing.T) {
-	prev := &proxyResult{checks: []DownloadCheck{{URL: "a", Via: "xray", Success: false}, {URL: "b", Via: "xray", Success: true}}}
-	if _, ok := prevCheck(prev, "a"); ok {
-		t.Fatal("failed check reused")
-	}
-	if _, ok := prevCheck(prev, "b"); !ok {
-		t.Fatal("ok check not reused")
-	}
-}
