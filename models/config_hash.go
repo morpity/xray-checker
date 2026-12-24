@@ -18,6 +18,21 @@ var userFields = map[string]bool{
 	"sendThrough": true, // некоторые подписки кладут сюда имя
 }
 
+// SameKey — ключ «1 в 1 тот же хост»: всё содержимое конфига, с UUID и паролем, кроме имени, номера и меток.
+// Отличается хоть одно поле — ключ другой. Считается от структуры целиком: новое поле попадёт сюда само.
+// Не наружу: внутри секреты.
+func (pc *ProxyConfig) SameKey() string {
+	c := *pc
+	c.Name, c.Index, c.StableID = "", 0, ""
+	c.Prod, c.SubName, c.SubURL, c.GroupName, c.MetricsLabels = "", "", "", "", nil
+	c.ConfigJSON = nil // то же, что ConfigHash
+	key, err := json.Marshal(c)
+	if err != nil {
+		return "" // не сравнить — сам по себе (checker.groupSame)
+	}
+	return string(key) + string(c.FragmentDialerSettings) // у него json:"-"
+}
+
 // ConfigHash — sha256 (hex, 64 символа) исходного outbound'а: на любой глубине
 // удалены userFields, ключи отсортированы, без пробелов, числа как в исходнике.
 // Правило повторяет база конфигов: тот же JSON → тот же хеш.

@@ -864,13 +864,13 @@ func (pc *ProxyChecker) CheckAllProxies() {
 	if !pc.selfCheckFirst(proxiesToCheck) {
 		return
 	}
-	runBoundedChecks(proxiesToCheck, pc.checkConcurrency, pc.checkProxyInternal)
+	pc.checkOnce(proxiesToCheck)
 	pc.setFit(pc.direct.results())
 }
 
 // CheckProxies — проверить только эти прокси (повтор непрошедших в проходе Lifetime).
 func (pc *ProxyChecker) CheckProxies(proxies []*models.ProxyConfig) {
-	runBoundedChecks(proxies, pc.checkConcurrency, pc.checkProxyInternal)
+	pc.checkOnce(proxies)
 }
 
 // runBoundedChecks runs check(p) for every proxy concurrently. concurrency == 0
