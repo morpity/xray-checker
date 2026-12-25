@@ -46,8 +46,8 @@ Xray Checker - это инструмент для мониторинга дос�
 
 Точка проверки загружает узлы из подписки, проверяет их из сети, где запущен контейнер,
 и раз в 2 минуты отправляет результаты во внешний мониторинг NPVPN (дашборд «Xray Node Checks»).
-Нужен образ [форка NPVPN](https://github.com/npvpn/xray-checker) `npvpn/xray-checker:v1.1.0`
-или новее: в нём значения по умолчанию — рабочие настройки точек NPVPN.
+Нужен образ [форка NPVPN](https://github.com/npvpn/xray-checker) `npvpn/xray-checker:latest` —
+последняя выпущенная версия: в нём значения по умолчанию — рабочие настройки точек NPVPN.
 
 Задать нужно только четыре переменные:
 
@@ -74,12 +74,17 @@ chmod 600 probe.env
 
 docker run -d \
   --name xray-probe \
+  --pull always \
   --restart unless-stopped \
   --env-file probe.env \
-  npvpn/xray-checker:v1.1.0
+  npvpn/xray-checker:latest
 ```
 
 `probe.env` содержит ключ подписки и токен — держите его только на машине точки.
+
+**Как обновить точку.** Удалите контейнер (`docker rm -f xray-probe`) и выполните ту же команду `docker run`:
+`--pull always` скачает последнюю версию, без него Docker взял бы старый `latest`, который уже есть на машине.
+`probe.env` не меняйте. Какая версия запущена, видно в первой строке `docker logs xray-probe`.
 
 **Как проверить, что точка заработала.** Через 2–3 минуты:
 
@@ -110,7 +115,7 @@ docker run -d \
 
 ### Переменные окружения точки
 
-Значения по умолчанию — для образа с NPVPN-2540 (после `v1.1.0`).
+Значения по умолчанию — для последней версии (`latest`).
 
 **Точка NPVPN (задан `REPORT_URL`) читает из env только `SUBSCRIPTION_URL`, `REPORT_URL`, `REPORT_TOKEN`,
 `PROBE_SLUG`** (и необязательные `PROBE_REGION`, `PROBE_CITY`, а также `XRAY_*`, `METRICS_*`, `WEB_*`,
@@ -174,9 +179,10 @@ xray-checker) таблица — значения по умолчанию, env �
 
 ```bash
 docker run -d \
+  --pull always \
   -e SUBSCRIPTION_URL=https://your-subscription-url/sub \
   -p 2112:2112 \
-  npvpn/xray-checker:v1.1.0
+  npvpn/xray-checker:latest
 ```
 
 Веб-интерфейс и метрики — на порту `2112`.
@@ -186,7 +192,8 @@ docker run -d \
 ```yaml
 services:
   xray-probe:
-    image: npvpn/xray-checker:v1.1.0
+    image: npvpn/xray-checker:latest
+    pull_policy: always   # обновить точку — docker compose up -d
     restart: unless-stopped
     env_file: probe.env   # те же четыре переменные, что выше
 ```
