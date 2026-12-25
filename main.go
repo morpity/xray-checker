@@ -104,6 +104,7 @@ func main() {
 		time.Second*time.Duration(config.CLIConfig.Proxy.PingTimeout),
 	)
 	proxyChecker.SetTelegramDC(config.CLIConfig.Proxy.TelegramDcUrl)
+	proxyChecker.SetRU(config.CLIConfig.Proxy.RUUrl)
 	proxyChecker.SetIPCheckFallback(config.CLIConfig.Proxy.IpCheckFallbackUrl)
 	proxyChecker.SetSitesEvery(time.Duration(config.CLIConfig.Proxy.SitesEvery) * time.Second)
 	proxyChecker.SetLTE(config.CLIConfig.Proxy.LTEMatch, config.CLIConfig.Proxy.LTEEveryRuns,
