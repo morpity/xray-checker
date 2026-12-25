@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +46,7 @@ type ProxyChecker struct {
 	pingURL          []string      // пинг через хост как в INCY (checkByPing), каждый адрес отдельно; пусто — без пинга
 	pingTimeout      time.Duration // сколько ждать ответа на пинг
 	telegramDC       string        // дата-центр Telegram (checkByTelegramDC); пусто — без проверки
+	ruURL            []string      // сайты только для хостов РФ (ru.go)
 	checkMethod      string
 	checkConcurrency int           // max proxies checked in parallel per cycle; 0 = unlimited
 	direct           *directRounds // прямые проверки прохода, общие для всех продов (fit.go)
@@ -387,10 +389,11 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 			}()
 		}
 
+		ru := pc.ru(proxy.Name)
 		failed := 0
 		add := func(to []DownloadCheck, c DownloadCheck) []DownloadCheck {
 			c.Via = "xray"
-			if !c.Success {
+			if !c.Success && !(ru && strings.Contains(c.URL, "youtube")) { // хост РФ: YouTube только показываем
 				failed++
 			}
 			return append(to, c)
@@ -400,7 +403,7 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 		for _, u := range pc.pingURL {
 			alive = add(alive, checkByPingMajority(client, u, pc.pingTimeout))
 		}
-		if pc.telegramDC != "" {
+		if pc.telegramDC != "" && !ru {
 			alive = add(alive, majority(func() DownloadCheck { return checkByTelegramDC(client, pc.telegramDC, pc.pingTimeout) }))
 		}
 		sites := pc.sitesNow(metricKey, prev, heavy, failed == 0, time.Now())
@@ -408,7 +411,11 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 		// В отчёте сайты первыми: задержка хоста ниже — TTFB первого сайта.
 		var checks []DownloadCheck
 		cached := map[int]bool{} // номера проверок из кеша: в лог не пишем, их не качали
-		for _, u := range pc.downloadURL {
+		siteURLs := pc.downloadURL
+		if ru {
+			siteURLs = append(slices.Clone(siteURLs), pc.ruURL...)
+		}
+		for _, u := range siteURLs {
 			if !sites {
 				// без скачивания: прошлый результат этого адреса
 				if c, ok := prevCheck(prev, u); ok {
@@ -421,7 +428,10 @@ func (pc *ProxyChecker) checkProxyInternal(proxy *models.ProxyConfig) {
 			if lte && pc.lte.siteMatch != "" && strings.Contains(u, pc.lte.siteMatch) && pc.lte.siteMinSize > 0 {
 				minSize = pc.lte.siteMinSize
 			}
-			checks = add(checks, pc.checkByDownload(client, u, minSize))
+			if ru && strings.Contains(u, "gosuslugi") {
+				minSize = min(minSize, ruMinSize)
+			}
+			checks = add(checks, pc.checkByDownload(siteClient(client, u), u, minSize))
 		}
 		checks = append(checks, alive...)
 

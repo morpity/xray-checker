@@ -57,6 +57,10 @@ func TestPingFromEnv(t *testing.T) {
 	if want := "http://149.154.167.51/api#telegram-dc2"; cli.Proxy.TelegramDcUrl != want {
 		t.Errorf("по умолчанию Telegram %q, ждали %q (DC2; telegram в URL — по нему дашборд узнаёт колонку)", cli.Proxy.TelegramDcUrl, want)
 	}
+	// хосты РФ: по словам gosuslugi и tbank дашборд узнаёт колонки
+	if want := []string{"https://www.gosuslugi.ru/", "https://www.tbank.ru/"}; !reflect.DeepEqual(cli.Proxy.RUUrl, want) {
+		t.Errorf("по умолчанию сайты для хостов РФ %q, ждали %q", cli.Proxy.RUUrl, want)
+	}
 
 	cli = parseEnv(t, map[string]string{
 		"SUBSCRIPTION_URL":   "https://example.invalid/sub",

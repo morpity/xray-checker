@@ -99,10 +99,14 @@ func sendOwnLifetime(pc *checker.ProxyChecker, version, prod string) error {
 		configs = append(configs, &c)
 	}
 	return sendLifetime(pc, configs, nil, version, url, func(c *models.ProxyConfig) bool {
-		return OwnAlive(pc.GetDownloadChecksByStableID(c.StableID), func() bool {
+		online := func() bool {
 			ok, _, _, _ := pc.GetProxyResultByStableID(c.StableID)
 			return ok
-		})
+		}
+		if checker.IsRU(c.Name) { // через хост РФ YouTube работать не обязан
+			return online()
+		}
+		return OwnAlive(pc.GetDownloadChecksByStableID(c.StableID), online)
 	})
 }
 

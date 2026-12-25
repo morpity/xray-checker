@@ -31,6 +31,9 @@ func groupSame(proxies []*models.ProxyConfig, lteMatch string) ([]*models.ProxyC
 			alone = append(alone, p)
 			continue
 		}
+		if IsRU(p.Name) { // у хоста РФ другие проверки (ru.go): с нерусским именем того же сервера не делится
+			key += " ru"
+		}
 		if groups[key] == nil {
 			order = append(order, key)
 		}
