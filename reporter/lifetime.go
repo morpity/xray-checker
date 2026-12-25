@@ -99,24 +99,28 @@ func sendOwnLifetime(pc *checker.ProxyChecker, version, prod string) error {
 		configs = append(configs, &c)
 	}
 	return sendLifetime(pc, configs, nil, version, url, func(c *models.ProxyConfig) bool {
-		online := func() bool {
+		return OwnAlive(checker.IsRU(c.Name), pc.GetDownloadChecksByStableID(c.StableID), func() bool {
 			ok, _, _, _ := pc.GetProxyResultByStableID(c.StableID)
 			return ok
-		}
-		if checker.IsRU(c.Name) { // через хост РФ YouTube работать не обязан
-			return online()
-		}
-		return OwnAlive(pc.GetDownloadChecksByStableID(c.StableID), online)
+		})
 	})
 }
 
-// OwnAlive — жив ли свой конфиг по проверкам основного прохода: YouTube через хост скачался.
-// Проверки YouTube нет — fallback (общий online).
-func OwnAlive(checks []checker.DownloadCheck, fallback func() bool) bool {
+// OwnAlive — жив ли свой конфиг по проверкам основного прохода: YouTube через хост скачался. Через хост РФ (ru)
+// YouTube работать не обязан — хватит Т-Банка. Госуслуги не в счёт: упали они сами — серверы живы.
+// Таких проверок нет — fallback (общий online).
+func OwnAlive(ru bool, checks []checker.DownloadCheck, fallback func() bool) bool {
+	checked := false
 	for _, ch := range checks {
-		if ch.Via == "xray" && strings.Contains(ch.URL, "youtube") {
-			return ch.Success
+		if ch.Via == "xray" && (strings.Contains(ch.URL, "youtube") || ru && strings.Contains(ch.URL, "tbank")) {
+			if ch.Success {
+				return true
+			}
+			checked = true
 		}
+	}
+	if checked {
+		return false
 	}
 	return fallback()
 }

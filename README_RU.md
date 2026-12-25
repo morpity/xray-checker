@@ -165,7 +165,7 @@ xray-checker) таблица — значения по умолчанию, env �
 | `PROBE_REGION`, `PROBE_CITY` | Необязательные подписи; дашборд берёт регион и оператора по публичному IP точки. | Пусто |
 | `LOG_LEVEL` | Уровень логов Xray Checker. Допустимые значения — `debug`, `info`, `warn`, `error`, `none`. | `info` |
 | `RUN_ONCE` | Завершает процесс после одного цикла проверки. | `false` |
-| `LIFETIME_ENABLED` | Lifetime (дашборд Xray Config Lifetime): после каждого основного прохода свои конфиги уходят в `/xray-lifetime/report` (жив — прошла основная проверка YouTube через хост), раз в 2 ч — проход по чужим подпискам. | `false` |
+| `LIFETIME_ENABLED` | Lifetime (дашборд Xray Config Lifetime): после каждого основного прохода свои конфиги уходят в `/xray-lifetime/report` (жив — прошла основная проверка YouTube через хост, у хоста РФ — YouTube или Т-Банка), раз в 2 ч — проход по чужим подпискам. | `false` |
 | `FOREIGN_SUBSCRIPTION_URL` | Чужие подписки через запятую; каждую качаем с `FOREIGN_HWID`, при отказе — с UA Happ, иначе последний удачный список. Через конфиг — до 20 000 байт `https://www.youtube.com/`, до 3 попыток. | Пусто |
 | `FOREIGN_HWID` | HWID для чужих подписок (секрет). | Пусто |
 | `LIFETIME_XRAY_START_PORT` | Первый локальный порт xray для прохода Lifetime (свой xray, не мешает основному). | `20000` |

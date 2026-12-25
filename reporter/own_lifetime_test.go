@@ -34,8 +34,31 @@ func TestOwnAlive(t *testing.T) {
 		{"проверки YouTube нет (LTE лёгкий проход) — общий online", nil, yes, true},
 	}
 	for _, c := range cases {
-		if got := OwnAlive(c.checks, c.fallback); got != c.want {
+		if got := OwnAlive(false, c.checks, c.fallback); got != c.want {
 			t.Errorf("%s: %v, ждали %v", c.name, got, c.want)
+		}
+	}
+}
+
+// Ловит: конфиг хоста РФ «умер», потому что через него закрыт YouTube или упали сами Госуслуги; не умер, хотя не
+// открывается ничего; у обычного хоста Т-Банк стал заменой YouTube.
+func TestOwnAliveRU(t *testing.T) {
+	for _, c := range []struct {
+		name                        string
+		ru, youtube, tbank, gos, ok bool
+	}{
+		{"YouTube закрыт", true, false, true, true, true},
+		{"Госуслуги упали", true, true, true, false, true},
+		{"открылись только Госуслуги", true, false, false, true, false},
+		{"не РФ, YouTube закрыт", false, false, true, true, false},
+	} {
+		checks := []checker.DownloadCheck{
+			{URL: "https://www.youtube.com/", Via: "xray", Success: c.youtube},
+			{URL: "https://www.gosuslugi.ru/", Via: "xray", Success: c.gos},
+			{URL: "https://www.tbank.ru/", Via: "xray", Success: c.tbank},
+		}
+		if got := OwnAlive(c.ru, checks, func() bool { return !c.ok }); got != c.ok {
+			t.Errorf("%s: %v, ждали %v", c.name, got, c.ok)
 		}
 	}
 }
