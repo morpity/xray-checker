@@ -127,9 +127,9 @@ func subHost(raw string) string {
 
 func sendLifetime(pc *checker.ProxyChecker, configs []*models.ProxyConfig, skipped []string, version, url string,
 	alive func(*models.ProxyConfig) bool) error {
-	slug := strings.TrimSpace(config.CLIConfig.Report.Slug)
-	if slug == "" {
-		return fmt.Errorf("PROBE_SLUG is required for lifetime report")
+	slug, err := ProbeSlug()
+	if err != nil {
+		return err
 	}
 	token := strings.TrimSpace(config.CLIConfig.Report.Token)
 	if token == "" {

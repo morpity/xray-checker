@@ -46,18 +46,21 @@ Xray Checker - это инструмент для мониторинга дос�
 
 Точка проверки загружает узлы из подписки, проверяет их из сети, где запущен контейнер,
 и раз в 2 минуты отправляет результаты во внешний мониторинг NPVPN (дашборд «Xray Node Checks»).
-Нужен образ [форка NPVPN](https://github.com/npvpn/xray-checker) `npvpn/xray-checker:v1.1.0`
+Нужен образ [форка NPVPN](https://github.com/npvpn/xray-checker) `npvpn/xray-checker:v1.2.0`
 или новее: в нём значения по умолчанию — рабочие настройки точек NPVPN.
 
-Задать нужно только четыре переменные:
+Задать нужно только три переменные, одинаковые у всех точек:
 
 - `SUBSCRIPTION_URL` — адреса подписок с окончанием `/v2ray-json`. Точка проверяет все проды сразу: `<прод>=<адрес>` через запятую, отчёт каждого прода уходит отдельно. Без имени прода подписка относится к проду из `REPORT_URL`.
 - `REPORT_URL` — `https://bot.rutest.npvpn.net:3001/xray-probe/npvpn/report`.
 - `REPORT_TOKEN` — значение `XRAY_PROBE_REPORT_TOKEN` из `/home/monitoring/.env` на rutest.
   Спросите у администратора мониторинга, в git его не кладите.
-- `PROBE_SLUG` — уникальное имя точки латиницей, например `krsk-rostelecom-home`.
-  По нему точка отличается от остальных; не меняйте его после запуска, иначе на дашборде
-  появится вторая точка.
+
+Имя точка даёт себе сама (с `v1.2.0`): при первом запуске узнаёт по своему IP город и провайдера, например
+`krasnoyarsk-rostelecom`, и сохраняет в `/data/probe-name`. По имени мониторинг отличает точки, поэтому `/data` —
+том: контейнер пересоздали, сменились IP или провайдер — точка останется той же. Запускайте первый раз без VPN
+на машине, иначе в имя попадёт город VPN. Своё имя задаёт `PROBE_SLUG` — нужно, если в том же городе у того же
+провайдера уже есть точка (иначе две запишутся как одна) или если точка уже работала под другим именем.
 
 Регион, город и оператора задавать не нужно: дашборд определяет их по публичному IP точки
 («RU - Sverdlovsk / K-Telecom / AS48642 / 46.36.16.35»). Старые `PROBE_REGION` и `PROBE_CITY`
@@ -68,7 +71,6 @@ cat > probe.env <<'EOF'
 SUBSCRIPTION_URL=npvpn=https://<адрес подписки npvpn>/sub/<ключ>/v2ray-json,<второй прод>=https://<адрес его подписки>/sub/<ключ>/v2ray-json
 REPORT_URL=https://bot.rutest.npvpn.net:3001/xray-probe/npvpn/report
 REPORT_TOKEN=<токен>
-PROBE_SLUG=krsk-rostelecom-home
 EOF
 chmod 600 probe.env
 
@@ -76,7 +78,8 @@ docker run -d \
   --name xray-probe \
   --restart unless-stopped \
   --env-file probe.env \
-  npvpn/xray-checker:v1.1.0
+  -v xray-probe:/data \
+  npvpn/xray-checker:v1.2.0
 ```
 
 `probe.env` содержит ключ подписки и токен — держите его только на машине точки.
@@ -157,7 +160,7 @@ xray-checker) таблица — значения по умолчанию, env �
 | `WEB_CUSTOM_ASSETS_PATH` | Путь к пользовательским файлам веб-интерфейса. | Пусто |
 | `REPORT_URL` | URL приёма отчётов во внешнем мониторинге. Пустое значение отключает отправку. | Пусто |
 | `REPORT_TOKEN` | Bearer-токен для отправки отчётов. Обязателен при заданном `REPORT_URL`. | Пусто |
-| `PROBE_SLUG` | Уникальное имя точки. Обязательно при заданном `REPORT_URL`. | Пусто |
+| `PROBE_SLUG` | Уникальное имя точки. Пусто или `CHANGE-ME` — «город-провайдер» по IP точки, сохраняется в `/data/probe-name`. | Пусто |
 | `PROBE_REGION`, `PROBE_CITY` | Необязательные подписи; дашборд берёт регион и оператора по публичному IP точки. | Пусто |
 | `LOG_LEVEL` | Уровень логов Xray Checker. Допустимые значения — `debug`, `info`, `warn`, `error`, `none`. | `info` |
 | `RUN_ONCE` | Завершает процесс после одного цикла проверки. | `false` |
@@ -172,7 +175,7 @@ xray-checker) таблица — значения по умолчанию, env �
 docker run -d \
   -e SUBSCRIPTION_URL=https://your-subscription-url/sub \
   -p 2112:2112 \
-  npvpn/xray-checker:v1.1.0
+  npvpn/xray-checker:v1.2.0
 ```
 
 Веб-интерфейс и метрики — на порту `2112`.
@@ -182,9 +185,14 @@ docker run -d \
 ```yaml
 services:
   xray-probe:
-    image: npvpn/xray-checker:v1.1.0
+    image: npvpn/xray-checker:v1.2.0
     restart: unless-stopped
-    env_file: probe.env   # те же четыре переменные, что выше
+    env_file: probe.env   # те же три переменные, что выше
+    volumes:
+      - xray-probe:/data   # имя точки
+
+volumes:
+  xray-probe:
 ```
 
 Подробная документация по установке и настройке доступна на [xray-checker.kutovoy.dev](https://xray-checker.kutovoy.dev/ru/intro/quick-start)

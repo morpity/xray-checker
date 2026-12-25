@@ -114,7 +114,7 @@ type CLI struct {
 	Report struct {
 		URL    string `name:"report-url" help:"URL to POST probe check results (telegram_bot API)" default:"" env:"REPORT_URL"`
 		Token  string `name:"report-token" help:"Bearer token for report API" default:"" env:"REPORT_TOKEN"`
-		Slug   string `name:"probe-slug" help:"Unique probe identifier" default:"" env:"PROBE_SLUG"`
+		Slug   string `name:"probe-slug" help:"Unique probe identifier; empty: city-provider by the public IP, kept in /data/probe-name" default:"" env:"PROBE_SLUG"`
 		Region string `name:"probe-region" help:"Probe region label, optional: the dashboard takes region and operator from the probe public IP" default:"" env:"PROBE_REGION"`
 		City   string `name:"probe-city" help:"Probe city label, optional" default:"" env:"PROBE_CITY"`
 	} `embed:"" prefix:""`
@@ -129,9 +129,6 @@ func (c *CLI) Validate() error {
 		return fmt.Errorf("--web-public requires --metrics-protected to be enabled")
 	}
 	if strings.TrimSpace(c.Report.URL) != "" {
-		if strings.TrimSpace(c.Report.Slug) == "" {
-			return fmt.Errorf("PROBE_SLUG is required when REPORT_URL is set")
-		}
 		if strings.TrimSpace(c.Report.Token) == "" {
 			return fmt.Errorf("REPORT_TOKEN is required when REPORT_URL is set")
 		}

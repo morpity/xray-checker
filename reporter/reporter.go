@@ -98,9 +98,9 @@ func exitIP(proxyChecker *checker.ProxyChecker, stableID string) *string {
 // buildPayload — отчёт одного прода: только его хосты.
 func buildPayload(proxyChecker *checker.ProxyChecker, version, prod string) (reportPayload, error) {
 	cfg := config.CLIConfig.Report
-	slug := strings.TrimSpace(cfg.Slug)
-	if slug == "" {
-		return reportPayload{}, fmt.Errorf("PROBE_SLUG is required when REPORT_URL is set")
+	slug, err := ProbeSlug()
+	if err != nil {
+		return reportPayload{}, err
 	}
 
 	proxies := ofProd(proxyChecker.GetProxies(), prod)

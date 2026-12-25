@@ -118,7 +118,7 @@ func TestDefaultsAreWorkingProbeSettings(t *testing.T) {
 	}
 }
 
-// Ловит: возврат обязательного PROBE_REGION — без него новая точка не запустится,
+// Ловит: возврат обязательных PROBE_REGION и PROBE_SLUG — без них новая точка не запустится,
 // хотя регион и оператора дашборд берёт по публичному IP точки.
 func TestReportWithoutRegion(t *testing.T) {
 	cli := parseEnv(t, map[string]string{
@@ -131,7 +131,7 @@ func TestReportWithoutRegion(t *testing.T) {
 		t.Errorf("без PROBE_REGION: %v", err)
 	}
 	cli.Report.Slug = ""
-	if err := cli.Validate(); err == nil {
-		t.Error("без PROBE_SLUG ждали ошибку: slug — ключ точки")
+	if err := cli.Validate(); err != nil {
+		t.Errorf("без PROBE_SLUG: %v (точка называет себя сама)", err)
 	}
 }

@@ -36,8 +36,8 @@ LABEL org.opencontainers.image.source=https://github.com/${USERNAME}/${REPOSITOR
 
 RUN apk add --no-cache ca-certificates curl tzdata && \
     adduser -D -u 1000 appuser && \
-    mkdir -p /app/geo && \
-    chown -R appuser:appuser /app
+    mkdir -p /app/geo /data && \
+    chown -R appuser:appuser /app /data
 
 WORKDIR /app
 COPY --from=builder /usr/bin/xray-checker /usr/bin/xray-checker
